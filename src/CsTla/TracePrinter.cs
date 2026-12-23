@@ -13,6 +13,7 @@ public static class TracePrinter
         int steps = Math.Max(0, v.States.Count - 1);
         string what = v.Kind switch
         {
+            Verdict.Invariant when check?.CsName.StartsWith("SemaphoreFullException") == true => check.CsName,
             Verdict.Invariant => $"Invariant {check?.CsName ?? v.Name} is broken{where}",
             Verdict.Property => $"Property {check?.CsName ?? v.Name} is broken{where}",
             Verdict.Deadlock => "Every caller is stuck (deadlock)",

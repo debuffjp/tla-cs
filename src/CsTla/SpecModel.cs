@@ -102,6 +102,8 @@ public sealed class SpecModel
     public bool HasCallers => Vars.Any(v => v.Kind == VarKind.Pc);
     public bool UsesSequences { get; set; }
     public bool UsesFiniteSets { get; set; }
+    /// <summary>C# names of int fields with no [Range] that the model adds to; one of them may grow without end.</summary>
+    public List<string> Growing { get; } = new();
     /// <summary>Helper operators the actions use, by name, in the order they were first needed.</summary>
     public List<string> Helpers { get; } = new();
 }

@@ -25,6 +25,8 @@ public sealed partial class Translator
     readonly Dictionary<ISymbol, StateVar> _fieldVars = new(SymbolEqualityComparer.Default);
     readonly HashSet<string> _globals = new();
     bool _usesFailure;
+    /// <summary>The maximum count of a SemaphoreSlim created with one; releasing past it throws SemaphoreFullException.</summary>
+    readonly Dictionary<string, int> _semMax = new();
     bool _blocking;
     bool _usesSequences;
     readonly Dictionary<string, ITypeSymbol> _exceptionTypes = new();
@@ -96,6 +98,13 @@ public sealed partial class Translator
                 _spec.Actions.Add(BuildAction(ctx, seg));
 
         CollectInvariants(methods);
+        // SemaphoreSlim(initial, max): a Release past max throws SemaphoreFullException, which is always a bug, so it is a check.
+        foreach (var (sem, max) in _semMax)
+        {
+            var cs = _spec.Vars.First(v => v.Name == sem).CsName;
+            if (_spec.Invariants.Any(i => i.Expr == $"{sem} <= {max}")) continue;
+            _spec.Invariants.Add(new NamedExpr($"{sem}_WithinMax", $"{sem} <= {max}", $"SemaphoreFullException: {cs}.Release() went past the maximum count of {max}", 0));
+        }
         _spec.UsesSequences = _usesSequences;
         _spec.UsesFiniteSets = _usesFiniteSets;
         return _spec;
@@ -113,6 +122,9 @@ public sealed partial class Translator
         }
         foreach (var m in _l.ModelClass.Members.OfType<MethodDeclarationSyntax>())
             foreach (var t in ThrowsTypes(Sym(m))) RegisterException(t, m);
+        foreach (var w in _l.ModelClass.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            if (w.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "WaitAsync" } && w.ArgumentList.Arguments.Any(a => Sem.GetTypeInfo(a.Expression).Type?.Name == "CancellationToken"))
+                RegisterException(ExceptionType("System.Threading.Tasks.TaskCanceledException"), w);
         // Collection operations can throw these; a WhenAll join must be able to pass them on.
         if (_l.ModelClass.DescendantNodes().OfType<VariableDeclarationSyntax>().Any(d => CollOf(Sem.GetTypeInfo(d.Type).Type) is not null))
             foreach (var n in new[] { "System.Collections.Generic.KeyNotFoundException", "System.ArgumentException", "System.ArgumentOutOfRangeException", "System.InvalidOperationException" })
@@ -182,7 +194,10 @@ public sealed partial class Translator
                 {
                     int initial = 1;
                     if (v.Initializer?.Value is BaseObjectCreationExpressionSyntax oc && oc.ArgumentList?.Arguments.Count > 0)
+                    {
                         initial = ConstInt(oc.ArgumentList.Arguments[0].Expression);
+                        if (oc.ArgumentList.Arguments.Count > 1) _semMax[name] = ConstInt(oc.ArgumentList.Arguments[1].Expression);
+                    }
                     else if (v.Initializer is null) throw new TranslationException("a SemaphoreSlim field needs an initializer such as new SemaphoreSlim(1)", v);
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = TlaType.Int, Kind = VarKind.Semaphore, Init = initial.ToString(), Comment = "SemaphoreSlim " + f.Name + ": free slots" });
                     continue;
@@ -440,6 +455,7 @@ public sealed partial class Translator
         if (ctx.PerCaller) prms.Add(new ActionParam("c", "Callers"));
         foreach (var p in s.Parameters)
         {
+            if (p.Type.Name == "CancellationToken") continue;
             var dom = ParamDomain(p, m);
             var pname = Tla.Ident(p.Name);
             prms.Add(new ActionParam(pname, dom));
@@ -449,7 +465,7 @@ public sealed partial class Translator
         start.Frames = ImmutableStack<Frame>.Empty.Push(new Frame(bodyItems, 0));
         var endings = Run(ctx, start);
         string startName = ctx.PerCaller ? $"{ctx.Name}_start" : ctx.Name;
-        var paramText = string.Join(", ", s.Parameters.Select(p => p.Name));
+        var paramText = string.Join(", ", s.Parameters.Where(p => p.Type.Name != "CancellationToken").Select(p => p.Name));
         results.Add(new SegmentResult(startName, ctx.PerCaller ? ActionKind.Start : ActionKind.Sync, ctx.PerCaller ? "idle" : null, true, prms, endings, Line(m), $"{s.Name}({paramText})"));
 
         while (ctx.Pending.Count > 0)
@@ -593,7 +609,9 @@ public sealed partial class Translator
     sealed record StmtItem(StatementSyntax Stmt) : Item(Stmt);
     sealed record ExprItem(ExpressionSyntax Expr) : Item(Expr);
     sealed record SynthItem(SyntaxNode Node, Action<Path> Run) : Item(Node);
-    sealed record AcquireItem(SyntaxNode Node, string Var, bool IsSemaphore, string Text) : Item(Node);
+    /// <summary>Takes a semaphore slot or a lock, waiting if none is free. A WaitAsync with a timeout can give up
+    /// (Timeout names the bool that gets false, or is ""), and one with a token can be cancelled.</summary>
+    sealed record AcquireItem(SyntaxNode Node, string Var, bool IsSemaphore, string Text, string? Timeout = null, bool Cancel = false) : Item(Node);
     sealed record ReleaseItem(SyntaxNode Node, string Var, bool IsSemaphore) : Item(Node);
     sealed record ForCheckItem(ForStatementSyntax For) : Item(For);
     sealed record FinallyItem(BlockSyntax Block) : Item(Block);
@@ -747,6 +765,19 @@ public sealed partial class Translator
                     return;
                 }
                 var cur = Read(ctx, p, acq.Var);
+                if (acq.Timeout is not null)
+                {
+                    var gaveUp = p.Clone(); gaveUp.AtStart = false;
+                    if (acq.Timeout != "") gaveUp.Env[acq.Timeout] = "FALSE";
+                    outs.Add(gaveUp);
+                    if (acq.Timeout != "") p.Env[acq.Timeout] = "TRUE";
+                }
+                if (acq.Cancel)
+                {
+                    var cancelled = p.Clone(); cancelled.AtStart = false;
+                    Throw(cancelled, ExceptionType("System.Threading.Tasks.TaskCanceledException"), acq.Node, $"TaskCanceledException from {acq.Text} at {_spec.SourceFile}:{Line(acq.Node)} was not caught");
+                    outs.Add(cancelled);
+                }
                 if (acq.IsSemaphore) { p.Conds.Add($"{Tla.Paren(cur)} > 0"); p.Env[acq.Var] = $"{Tla.Paren(cur)} - 1"; }
                 else { p.Conds.Add($"{Tla.Paren(cur)} = 0"); p.Env[acq.Var] = "c"; }
                 p.AtStart = false;
@@ -1231,6 +1262,8 @@ public sealed partial class Translator
         if (index is not null && !isField && ecoll is null) throw new TranslationException("array locals are not supported", target);
         if (isDict) Use("Put");
 
+        if (isField && index is null && op == "+" && sym is IFieldSymbol gf && Attr(gf, "RangeAttribute") is null && !_spec.Growing.Contains(gf.Name))
+            _spec.Growing.Add(gf.Name);
         bool touchedBefore = p.Touched;
         p.Touched = false;
         string rhsExpr = rhs is null ? "1" : Expr(p, rhs, ctx);
@@ -1297,15 +1330,26 @@ public sealed partial class Translator
             if (ms.Name == "WaitAsync" && inv.Expression is MemberAccessExpressionSyntax wma && FieldVarOf(wma.Expression) is { Kind: VarKind.Semaphore } sem)
             {
                 // A free slot is taken at once and the method carries on; otherwise it waits until a slot is released.
+                // With a timeout it can give up instead (and returns false); with a token it can be cancelled.
+                bool timeout = false, cancel = false;
+                foreach (var a in inv.ArgumentList.Arguments)
+                {
+                    var at = Sem.GetTypeInfo(a.Expression).Type;
+                    if (at?.Name == "CancellationToken") cancel = true;
+                    else if (at?.SpecialType == SpecialType.System_Int32 || at?.Name == "TimeSpan") timeout = true;
+                    else throw new TranslationException("WaitAsync takes a timeout, a CancellationToken or both", a);
+                }
+                if (targetVar is not null && !timeout) throw new TranslationException("WaitAsync without a timeout has no result", aw);
                 _blocking = true;
                 var cur = Read(ctx, p, sem.Name);
                 var free = p.Clone();
                 AddCond(free, $"{Tla.Paren(cur)} > 0");
                 free.Env[sem.Name] = $"{Tla.Paren(cur)} - 1";
+                if (targetVar is not null) free.Env[targetVar] = "TRUE";
                 free.Touched = true;
                 AfterSimple(ctx, free, aw, outs, done);
                 AddCond(p, $"{Tla.Paren(cur)} = 0");
-                var acquire = new AcquireItem(aw, sem.Name, true, $"`{text}`");
+                var acquire = new AcquireItem(aw, sem.Name, true, $"`{text}`", timeout ? targetVar ?? "" : null, cancel);
                 EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { acquire }, 0, p.CurScope)), text, done);
                 return;
             }
@@ -1416,13 +1460,14 @@ public sealed partial class Translator
         var values = new List<string>();
         for (int i = 0; i < callee.Parameters.Length; i++)
         {
-            if (i < args.Count) values.Add(Expr(p, args[i].Expression, ctx));
+            if (callee.Parameters[i].Type.Name == "CancellationToken") values.Add("");
+            else if (i < args.Count) values.Add(Expr(p, args[i].Expression, ctx));
             else if (callee.Parameters[i].HasExplicitDefaultValue) values.Add(ConstantValue(callee.Parameters[i].ExplicitDefaultValue));
             else throw new TranslationException($"pass every argument to {callee.Name}", inv);
         }
         var scope = ScopeFor(ctx, inv, p.CurScope, callee, resultVar, branch);
         for (int i = 0; i < callee.Parameters.Length; i++)
-            p.Env[LocalNameIn(ctx, scope, callee.Parameters[i], inv)] = values[i];
+            if (values[i] != "") p.Env[LocalNameIn(ctx, scope, callee.Parameters[i], inv)] = values[i];
         p.PushScoped(body.Append(new ScopeEndItem(inv, scope)).ToList(), scope);
     }
 

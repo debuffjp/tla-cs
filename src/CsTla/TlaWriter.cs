@@ -190,6 +190,7 @@ public static class TlaWriter
         public List<MapAction> Actions { get; set; } = new();
         public List<LabelInfo> Labels { get; set; } = new();
         public List<MapProp> Checks { get; set; } = new();
+        public List<string> Growing { get; set; } = new();
     }
     public sealed record MapVar(string Name, string CsName, string Kind, bool PerCaller, string? Method, string Type, string? EnumName, string? KeyEnum = null);
     public sealed record MapAction(string Name, string Method, string Kind, bool PerCaller, int Line, string Description, List<string> Params, string PcVar = "pc");
@@ -207,6 +208,7 @@ public static class TlaWriter
             Labels = s.Labels,
             Checks = s.Invariants.Select(i => new MapProp(i.Name, i.CsName, "invariant", i.Line))
                 .Concat(s.Properties.Select(p => new MapProp(p.Name, p.CsName, "property", p.Line))).ToList(),
+            Growing = s.Growing,
         };
         return JsonSerializer.Serialize(m, JsonOpts);
     }

@@ -187,7 +187,10 @@ public static class TlcRunner
         return candidates.FirstOrDefault(c => !string.IsNullOrEmpty(c) && File.Exists(c));
     }
 
-    public static TlcResult Run(string java, string jar, string tlaPath, int workers, bool continueAfterError)
+    static readonly Regex Progress = new(@"([\d,]+) distinct states found");
+
+    /// <summary>Runs TLC; onProgress gets the number of distinct states each time TLC reports progress.</summary>
+    public static TlcResult Run(string java, string jar, string tlaPath, int workers, bool continueAfterError, Action<long>? onProgress = null)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(tlaPath))!;
         var module = Path.GetFileNameWithoutExtension(tlaPath);
@@ -206,7 +209,13 @@ public static class TlcRunner
         var output = new StringBuilder();
         using (var proc = Process.Start(psi)!)
         {
-            proc.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (output) output.AppendLine(e.Data); };
+            proc.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                lock (output) output.AppendLine(e.Data);
+                if (onProgress is not null && e.Data.StartsWith("Progress(") && Progress.Match(e.Data) is { Success: true } m)
+                    onProgress(long.Parse(m.Groups[1].Value.Replace(",", "")));
+            };
             proc.ErrorDataReceived += (_, e) => { if (e.Data is not null && !e.Data.StartsWith("Picked up JAVA_TOOL_OPTIONS")) lock (output) output.AppendLine(e.Data); };
             proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
             proc.WaitForExit();

@@ -135,7 +135,14 @@ static class Cli
         }
         jar = Path.GetFullPath(jar);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = TlcRunner.Run(java, jar, tla, Math.Max(1, o.Workers), o.Continue);
+        bool hinted = false;
+        void Hint(long states)
+        {
+            if (hinted || states < 1_000_000 || map.Growing.Count == 0) return;
+            hinted = true;
+            Console.Error.WriteLine($"Still searching after {states:N0} states. If {string.Join(" or ", map.Growing)} can keep growing, the search never ends: give it a [Range(min, max)].");
+        }
+        var r = TlcRunner.Run(java, jar, tla, Math.Max(1, o.Workers), o.Continue, Hint);
         if (o.Verbose) Console.WriteLine(r.Raw);
         var time = $"{sw.Elapsed.TotalSeconds:0.0}s";
         if (r.Verdict == Verdict.CheckerError)
