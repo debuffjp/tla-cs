@@ -5,7 +5,7 @@ using CsTla;
 [TlaModel]
 public class Bad
 {
-    string name = "";
+    double rate = 0.5;
 
     public async Task RenameAsync() { await Task.Yield(); }
 }

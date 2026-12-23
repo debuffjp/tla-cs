@@ -2,10 +2,17 @@ using Microsoft.CodeAnalysis;
 
 namespace CsTla.Tool;
 
-public enum TypeKind { Int, Bool, Enum, Array, Str, Seq }
+public enum TypeKind { Int, Bool, Enum, Array, Str, Seq, List, Queue, Set, Dict }
 
-public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyList<string>? Members = null, TlaType? Elem = null, int Length = 0)
+/// <summary>
+/// A model type. For a collection, Elem is the element (or value) type, Key the dictionary key type and Length the
+/// most items it may hold.
+/// </summary>
+public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyList<string>? Members = null, TlaType? Elem = null, int Length = 0, TlaType? Key = null)
 {
+    /// <summary>How a C# null string is written in TLA+.</summary>
+    public const string Null = "\"<null>\"";
+
     public static readonly TlaType Int = new(TypeKind.Int);
     public static readonly TlaType Bool = new(TypeKind.Bool);
     public static readonly TlaType Str = new(TypeKind.Str);
@@ -14,10 +21,12 @@ public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyLi
     {
         TypeKind.Int => "0",
         TypeKind.Bool => "FALSE",
-        TypeKind.Str => "\"none\"",
+        TypeKind.Str => Null,
         TypeKind.Enum => Tla.Str(Members![0]),
         TypeKind.Array => $"[i \\in 1..{Length} |-> {Elem!.Default}]",
-        TypeKind.Seq => "<<>>",
+        TypeKind.Seq or TypeKind.List or TypeKind.Queue => "<<>>",
+        TypeKind.Set => "{}",
+        TypeKind.Dict => "<<>>",
         _ => throw new InvalidOperationException(),
     };
 }
@@ -92,6 +101,9 @@ public sealed class SpecModel
     public List<LabelInfo> Labels { get; } = new();
     public bool HasCallers => Vars.Any(v => v.Kind == VarKind.Pc);
     public bool UsesSequences { get; set; }
+    public bool UsesFiniteSets { get; set; }
+    /// <summary>Helper operators the actions use, by name, in the order they were first needed.</summary>
+    public List<string> Helpers { get; } = new();
 }
 
 public sealed class TranslationException : Exception
@@ -117,7 +129,8 @@ public static class Tla
         "ASSUME","ASSUMPTION","AXIOM","CASE","CHOOSE","CONSTANT","CONSTANTS","DOMAIN","ELSE","ENABLED","EXCEPT","EXTENDS",
         "IF","IN","INSTANCE","LET","LOCAL","MODULE","OTHER","SF_","SUBSET","THEN","THEOREM","UNCHANGED","UNION","VARIABLE",
         "VARIABLES","WF_","WITH","Init","Next","Spec","vars","pc","Callers","Fairness","Bounds","BOOLEAN","TRUE","FALSE","Nat","Int",
-        "c","failedAt","NoFailures","NoStuckCallers","thrown","Len","Head","Tail","Append",
+        "c","failedAt","NoFailures","NoStuckCallers","thrown","Len","Head","Tail","Append","Cardinality",
+        "Put","Drop","Pick","SeqHas","SeqIndexOf","SeqRemoveAt","SeqRemove","SeqInsert",
     };
 
     public static string Ident(string name) => Reserved.Contains(name) ? name + "_" : name;

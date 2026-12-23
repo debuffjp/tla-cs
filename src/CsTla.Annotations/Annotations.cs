@@ -75,6 +75,14 @@ namespace CsTla
         public int Max { get; }
     }
 
+    /// <summary>On a List, Queue, HashSet or Dictionary field: the most items it may hold. Without it, the limit is 3.</summary>
+    [AttributeUsage(AttributeTargets.Field)]
+    public sealed class MaxCountAttribute : Attribute
+    {
+        public MaxCountAttribute(int max) { Max = max; }
+        public int Max { get; }
+    }
+
     public static class Tla
     {
         /// <summary>Paths where the condition is false are not explored.</summary>

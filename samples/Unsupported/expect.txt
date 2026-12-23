@@ -1,2 +1,2 @@
 exit 150
-Bad.Model.cs:8:12: error: type string is not supported
+Bad.Model.cs:8:12: error: type double is not supported

@@ -10,7 +10,7 @@ namespace CsTla.Tool;
 /// async methods are cut at every await, and each segment is executed symbolically so that every path through it
 /// becomes one disjunct with its conditions and the new value of each variable it changes.
 /// </summary>
-public sealed class Translator
+public sealed partial class Translator
 {
     readonly ModelLoader.Loaded _l;
     readonly INamedTypeSymbol _type;
@@ -97,6 +97,7 @@ public sealed class Translator
 
         CollectInvariants(methods);
         _spec.UsesSequences = _usesSequences;
+        _spec.UsesFiniteSets = _usesFiniteSets;
         return _spec;
     }
 
@@ -112,6 +113,10 @@ public sealed class Translator
         }
         foreach (var m in _l.ModelClass.Members.OfType<MethodDeclarationSyntax>())
             foreach (var t in ThrowsTypes(Sym(m))) RegisterException(t, m);
+        // Collection operations can throw these; a WhenAll join must be able to pass them on.
+        if (_l.ModelClass.DescendantNodes().OfType<VariableDeclarationSyntax>().Any(d => CollOf(Sem.GetTypeInfo(d.Type).Type) is not null))
+            foreach (var n in new[] { "System.Collections.Generic.KeyNotFoundException", "System.ArgumentException", "System.ArgumentOutOfRangeException", "System.InvalidOperationException" })
+                RegisterException(ExceptionType(n), _l.ModelClass);
     }
 
     void RegisterException(ITypeSymbol t, SyntaxNode where)
@@ -162,6 +167,10 @@ public sealed class Translator
     void CollectFields()
     {
         foreach (var fd in _l.ModelClass.Members.OfType<FieldDeclarationSyntax>())
+            foreach (var v in fd.Declaration.Variables)
+                if (Sem.GetDeclaredSymbol(v) is IFieldSymbol cf && Attr(cf, "MaxCountAttribute") is { } mca)
+                    _localMaxCount = Math.Max(_localMaxCount, (int)mca.ConstructorArguments[0].Value!);
+        foreach (var fd in _l.ModelClass.Members.OfType<FieldDeclarationSyntax>())
         {
             foreach (var v in fd.Declaration.Variables)
             {
@@ -198,6 +207,17 @@ public sealed class Translator
                         AddField(f, new StateVar { Name = name, CsName = f.Name, Type = TlaType.Int, Kind = VarKind.Lock, Init = "0", Comment = "lock (" + f.Name + "): the caller holding it, or 0" });
                     continue;
                 }
+                if (t is INamedTypeSymbol cnt && CollOf(t) is { } coll)
+                {
+                    var max = Attr(f, "MaxCountAttribute") is { } mc ? (int)mc.ConstructorArguments[0].Value! : DefaultMaxCount;
+                    if (max < 1) throw new TranslationException("[MaxCount] must be at least 1", v);
+                    var ct = CollectionType(cnt, coll, v, max);
+                    if (v.Initializer is null) throw new TranslationException($"give {f.Name} an initializer such as = new()", v);
+                    var cinit = CollectionValue(new Path(isStart: true), v.Initializer.Value, MethodCtx.Constant)
+                        ?? throw new TranslationException("initialize a collection field with new(), [] or an initializer list", v.Initializer.Value);
+                    AddField(f, new StateVar { Name = name, CsName = f.Name, Type = ct, Kind = VarKind.Field, Init = cinit, Comment = $"{t.ToDisplayString()} {f.Name}, at most {max} items" });
+                    continue;
+                }
                 var tt = TypeOf(t, v);
                 string init;
                 if (v.Initializer is null) init = tt.Default;
@@ -227,7 +247,9 @@ public sealed class Translator
             case SpecialType.System_Byte: case SpecialType.System_UInt32: case SpecialType.System_SByte: case SpecialType.System_UInt16:
                 return TlaType.Int;
             case SpecialType.System_Boolean: return TlaType.Bool;
+            case SpecialType.System_String: return TlaType.Str;
         }
+        if (t is INamedTypeSymbol nt && CollOf(t) is { } coll) return CollectionType(nt, coll, where, _localMaxCount);
         if (t.TypeKind == Microsoft.CodeAnalysis.TypeKind.Enum)
         {
             var members = t.GetMembers().OfType<IFieldSymbol>().Where(m => m.HasConstantValue).Select(m => m.Name).ToList();
@@ -240,7 +262,7 @@ public sealed class Translator
             if (elem.Kind == TypeKind.Array) throw new TranslationException("nested arrays are not supported yet", where);
             return new TlaType(TypeKind.Array, Elem: elem);
         }
-        throw new TranslationException($"type {t.ToDisplayString()} is not supported in a model; use int, bool, an enum or a fixed-size array of those", where);
+        throw new TranslationException($"type {t.ToDisplayString()} is not supported in a model; use int, bool, string, an enum, a fixed-size array, or a List, Queue, HashSet or Dictionary of those", where);
     }
 
     int ConstInt(ExpressionSyntax e)
@@ -348,6 +370,8 @@ public sealed class Translator
         public Dictionary<string, string> Writes { get; } = new();
         /// <summary>WhenAll branch variable to the label where the caller waits for all branches.</summary>
         public Dictionary<string, string> BranchJoins { get; } = new();
+        /// <summary>foreach (var kv in dict): the loop variable to its key variable and the dictionary as it was when the loop began.</summary>
+        public Dictionary<ISymbol, (string Key, string Snap)> KvLocals { get; } = new(SymbolEqualityComparer.Default);
 
         MethodCtx() { }
         public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller)
@@ -497,6 +521,8 @@ public sealed class Translator
     static string ConstantToTla(TypedConstant v, ITypeSymbol target)
     {
         if (v.Value is bool b) return b ? "TRUE" : "FALSE";
+        if (v.Value is string str) return Tla.Str(str);
+        if (v.Value is null) return TlaType.Null;
         if (target.TypeKind == Microsoft.CodeAnalysis.TypeKind.Enum || v.Type?.TypeKind == Microsoft.CodeAnalysis.TypeKind.Enum)
         {
             var enumType = target.TypeKind == Microsoft.CodeAnalysis.TypeKind.Enum ? target : v.Type!;
@@ -716,6 +742,7 @@ public sealed class Translator
                 return;
             case ExprItem ei:
                 p.Touched = false;
+                ApplyChecks(ctx, p, ei.Expr, outs, done);
                 if (ExprStatement(ctx, p, ei.Expr, ei.Expr, outs, done)) return;
                 p.AtStart = false;
                 AfterSimple(ctx, p, ei.Expr, outs, done);
@@ -754,6 +781,9 @@ public sealed class Translator
                 outs.Add(p);
                 return;
             }
+            case ForEachItem fei:
+                MoveNext(ctx, p, fei, outs, done);
+                return;
             case ForCheckItem fc:
                 Loop(ctx, p, fc.For, fc.For.Condition, () => new Item[] { new StmtItem(fc.For.Statement) }
                     .Concat(fc.For.Incrementors.Select(i => (Item)new ExprItem(i))).Append(fc).ToArray(), outs, done);
@@ -780,6 +810,16 @@ public sealed class Translator
     void ExecStmt(MethodCtx ctx, Path p, StatementSyntax s, List<Path> outs, List<Ending> done)
     {
         p.Touched = false;
+        ApplyChecks(ctx, p, s switch
+        {
+            ExpressionStatementSyntax es0 => es0.Expression,
+            LocalDeclarationStatementSyntax ld0 => ld0.Declaration,
+            ReturnStatementSyntax rs0 => rs0.Expression,
+            IfStatementSyntax if0 => if0.Condition,
+            ForEachStatementSyntax fe0 => fe0.Expression,
+            ForEachVariableStatementSyntax fv0 => fv0.Expression,
+            _ => null,
+        }, outs, done);
         switch (s)
         {
             case BlockSyntax b:
@@ -902,6 +942,12 @@ public sealed class Translator
                 outs.Add(p);
                 return;
             }
+            case ForEachStatementSyntax fe:
+                ForEach(ctx, p, fe, fe.Expression, fe.Statement, outs, done);
+                return;
+            case ForEachVariableStatementSyntax fev:
+                ForEach(ctx, p, fev, fev.Expression, fev.Statement, outs, done);
+                return;
             case LockStatementSyntax ls:
             {
                 if (!_spec.SharedAccess) { p.Push(new StmtItem(ls.Statement)); outs.Add(p); return; }
@@ -938,6 +984,7 @@ public sealed class Translator
         p.Loops.TryGetValue(node, out var n);
         if (n >= MaxUnroll) throw new TranslationException($"this loop runs more than {MaxUnroll} times in one step; put an await in it or give it a small constant bound", node);
         p.Loops[node] = n + 1;
+        ApplyChecks(ctx, p, condition, outs, done);
         var cond = condition is null ? "TRUE" : Expr(p, condition, ctx);
         bool touched = p.Touched;
         p.AtStart = false;
@@ -1149,7 +1196,11 @@ public sealed class Translator
         }
         else if (sym is ILocalSymbol or IParameterSymbol) varName = LocalName(ctx, p, sym, target);
         else throw new TranslationException("can only assign to model fields, locals and array elements", target);
-        if (index is not null && !isField) throw new TranslationException("array locals are not supported", target);
+        var ecoll = target is ElementAccessExpressionSyntax eac ? CollOf(eac.Expression) : null;
+        bool isDict = ecoll is Coll.Dict or Coll.ConcurrentDict;
+        if (ecoll is Coll.Set or Coll.Queue) throw new TranslationException("only lists and dictionaries can be indexed", target);
+        if (index is not null && !isField && ecoll is null) throw new TranslationException("array locals are not supported", target);
+        if (isDict) Use("Put");
 
         bool touchedBefore = p.Touched;
         p.Touched = false;
@@ -1157,9 +1208,9 @@ public sealed class Translator
         bool rhsReadsField = p.Touched;
         p.Touched = touchedBefore || isField || rhsReadsField;
 
-        string Element(string whole) => index is null ? whole : $"{Tla.Paren(whole)}[{PlusOne(index)}]";
+        string Element(string whole) => index is null ? whole : $"{Tla.Paren(whole)}[{(isDict ? index : PlusOne(index))}]";
         string Compose(string current, string value) => op is null ? value : $"{Tla.Paren(current)} {op} {Tla.Paren(value)}";
-        string Store(string whole, string value) => index is null ? value : $"[{whole} EXCEPT ![{PlusOne(index)}] = {value}]";
+        string Store(string whole, string value) => index is null ? value : isDict ? $"Put({whole}, {index}, {value})" : $"[{whole} EXCEPT ![{PlusOne(index)}] = {value}]";
 
         if (isField && _spec.SharedAccess && ctx.PerCaller && (op is not null || rhsReadsField))
         {
@@ -1492,6 +1543,7 @@ public sealed class Translator
         var ct = ms.ContainingType?.ToDisplayString() ?? "";
         var args = inv.ArgumentList.Arguments;
         if (ct == "System.Threading.Interlocked") { Interlocked(ctx, p, ms, inv); return false; }
+        if (CollectionCall(ctx, p, inv) is not null) return false;
         if (ct == "System.Threading.SemaphoreSlim" && inv.Expression is MemberAccessExpressionSyntax sma && FieldVarOf(sma.Expression) is { Kind: VarKind.Semaphore } sem)
         {
             if (ms.Name == "Release")
@@ -1597,7 +1649,16 @@ public sealed class Translator
                 if (lit.IsKind(SyntaxKind.FalseLiteralExpression)) return "FALSE";
                 if (lit.IsKind(SyntaxKind.NumericLiteralExpression)) return lit.Token.ValueText;
                 if (lit.IsKind(SyntaxKind.StringLiteralExpression)) return Tla.Str(lit.Token.ValueText);
+                if (lit.IsKind(SyntaxKind.NullLiteralExpression))
+                {
+                    if (Sem.GetTypeInfo(lit).ConvertedType?.SpecialType == SpecialType.System_String) return TlaType.Null;
+                    throw new TranslationException("null is supported only for strings", lit);
+                }
                 break;
+            case InterpolatedStringExpressionSyntax:
+                throw new TranslationException(StringsAreLabels, e);
+            case BaseObjectCreationExpressionSyntax or CollectionExpressionSyntax when CollectionValue(p, e, ctx) is { } cv2:
+                return cv2;
             case IdentifierNameSyntax or MemberAccessExpressionSyntax:
                 return Name(p, e, ctx);
             case PrefixUnaryExpressionSyntax pu:
@@ -1631,6 +1692,8 @@ public sealed class Translator
                     _ => null,
                 };
                 if (op is null) break;
+                if (be.IsKind(SyntaxKind.AddExpression) && (IsString(be.Left) || IsString(be.Right)))
+                    throw new TranslationException(StringsAreLabels, be);
                 var l = Expr(p, be.Left, ctx);
                 var r = Expr(p, be.Right, ctx);
                 return $"{Tla.Paren(l)} {op} {Tla.Paren(r)}";
@@ -1639,6 +1702,8 @@ public sealed class Translator
                 return $"IF {Expr(p, c.Condition, ctx)} THEN {Expr(p, c.WhenTrue, ctx)} ELSE {Expr(p, c.WhenFalse, ctx)}";
             case ElementAccessExpressionSyntax ea:
             {
+                if (IsString(ea.Expression)) throw new TranslationException(StringsAreLabels, ea);
+                if (CollectionElement(p, ea, ctx) is { } el) return el;
                 var arr = Expr(p, ea.Expression, ctx);
                 var idx = Expr(p, ea.ArgumentList.Arguments[0].Expression, ctx);
                 return $"{Tla.Paren(arr)}[{PlusOne(idx)}]";
@@ -1652,6 +1717,9 @@ public sealed class Translator
     }
 
     bool IsBool(ExpressionSyntax e) => Sem.GetTypeInfo(e).Type?.SpecialType == SpecialType.System_Boolean;
+    bool IsString(ExpressionSyntax e) => Sem.GetTypeInfo(e).Type?.SpecialType == SpecialType.System_String;
+
+    const string StringsAreLabels = "strings in a model are labels: compare them with == or != and use them as keys; joining, slicing and formatting strings are not supported";
 
     string Name(Path p, ExpressionSyntax e, MethodCtx ctx)
     {
@@ -1672,6 +1740,8 @@ public sealed class Translator
                 return Read(ctx, p, fv.Name);
             case ILocalSymbol or IParameterSymbol:
                 if (ctx == MethodCtx.Constant) throw new TranslationException("invariants cannot read locals", e);
+                if (sym is ILocalSymbol kvs && ctx.KvLocals.ContainsKey(kvs))
+                    throw new TranslationException("use kv.Key and kv.Value", e);
                 if (sym is ILocalSymbol { Type: var lt } && IsException(lt))
                     throw new TranslationException("exception objects cannot be used in a model; catch the type without using the variable", e);
                 return Read(ctx, p, LocalName(ctx, p, sym, e));
@@ -1681,6 +1751,17 @@ public sealed class Translator
                 if (arr?.Type.Kind == TypeKind.Array) return arr.Type.Length.ToString();
                 break;
             }
+            case IPropertySymbol { Name: "Count" } when e is MemberAccessExpressionSyntax kvc && kvc.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "Keys" or "Values" } kvm && CollOf(kvm.Expression) is not null:
+                return CountOf(TypeKind.Dict, Expr(p, kvm.Expression, ctx));
+            case IPropertySymbol { Name: "Count" } when e is MemberAccessExpressionSyntax ccm && CollOf(ccm.Expression) is { } cc:
+                return CountOf(KindOf(cc), Expr(p, ccm.Expression, ctx));
+            case IPropertySymbol { Name: "Key" or "Value" } kp when e is MemberAccessExpressionSyntax kvp && Sem.GetSymbolInfo(kvp.Expression).Symbol is ILocalSymbol kvl && ctx.KvLocals.TryGetValue(kvl, out var kvv):
+            {
+                var key = Read(ctx, p, kvv.Key);
+                return kp.Name == "Key" ? key : $"{Read(ctx, p, kvv.Snap)}[{key}]";
+            }
+            case IPropertySymbol { Name: "Length" } when e is MemberAccessExpressionSyntax sl && IsString(sl.Expression):
+                throw new TranslationException(StringsAreLabels, e);
             case IPropertySymbol { Name: "Count" } when e is MemberAccessExpressionSyntax cma && ChannelOf(cma.Expression, "Reader") is { } ch:
                 p.Touched = true;
                 return $"Len({(ctx == MethodCtx.Constant ? ch.Name : Read(ctx, p, ch.Name))})";
@@ -1701,6 +1782,23 @@ public sealed class Translator
             if (ctx == MethodCtx.Constant) throw new TranslationException("invariants must not change state", inv);
             return Interlocked(ctx, p, ms, inv);
         }
+        if (CollectionCall(ctx, p, inv) is { } cres)
+        {
+            if (cres == "") throw new TranslationException($"{ms.Name} has no value", inv);
+            return cres;
+        }
+        if (ms.Name == "Equals" && (ms.ContainingType?.SpecialType == SpecialType.System_String))
+        {
+            var (a, b) = ms.IsStatic ? (args[0].Expression, args[1].Expression) : (((MemberAccessExpressionSyntax)inv.Expression).Expression, args[0].Expression);
+            if (args.Count > (ms.IsStatic ? 2 : 1)) throw new TranslationException("string comparison options are not supported", inv);
+            return $"{Tla.Paren(Expr(p, a, ctx))} = {Tla.Paren(Expr(p, b, ctx))}";
+        }
+        if (ct == "string" && ms.Name == "IsNullOrEmpty")
+        {
+            var a = Expr(p, args[0].Expression, ctx);
+            return $"{Tla.Paren(a)} \\in {{{TlaType.Null}, \"\"}}";
+        }
+        if (ct == "string" || ms.ContainingType?.SpecialType == SpecialType.System_String) throw new TranslationException(StringsAreLabels, inv);
         if (ct == "System.Math" && (ms.Name == "Min" || ms.Name == "Max") && args.Count == 2)
         {
             var a = Expr(p, args[0].Expression, ctx); var b = Expr(p, args[1].Expression, ctx);

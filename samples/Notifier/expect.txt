@@ -1,0 +1,2 @@
+exit 12
+the collection changed during the loop

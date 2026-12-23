@@ -37,6 +37,7 @@ public static class TracePrinter
             var msg = fv is null ? null : v.States[^1].Vars.GetValueOrDefault(fv.Name)?.Str;
             what = msg is null ? "A Debug.Assert failed or an exception was not caught"
                 : msg.StartsWith("Debug.Assert") ? msg + " failed"
+                : msg.Contains("[MaxCount]") ? msg
                 : "Exception: " + msg;
         }
         sb.AppendLine($"{what} after {steps} step{(steps == 1 ? "" : "s")}:");
@@ -179,11 +180,48 @@ public static class TracePrinter
         _ => v.ToString(),
     };
 
+    /// <summary>One value inside a collection or a string field, as C# would write it.</summary>
+    static string Item(TlaValue v, string? enumName) => v.Kind switch
+    {
+        TlaValue.K.Str when v.Str == "<null>" => "null",
+        TlaValue.K.Str when enumName is not null => $"{enumName}.{v.Str}",
+        TlaValue.K.Str => "\"" + v.Str + "\"",
+        _ => Plain(v),
+    };
+
+    static IEnumerable<TlaValue> SeqItems(TlaValue v) => v.Kind switch
+    {
+        TlaValue.K.Tuple => v.Items,
+        TlaValue.K.Func => v.Pairs.OrderBy(p => p.Key.Int).Select(p => p.Val),
+        _ => new[] { v },
+    };
+
+    /// <summary>TLC prints a function as a tuple when its keys are 1..n, as a record when they are names, and with :> otherwise.</summary>
+    static IEnumerable<(TlaValue Key, TlaValue Val)> DictPairs(TlaValue v) => v.Kind switch
+    {
+        TlaValue.K.Tuple => v.Items.Select((x, i) => (new TlaValue { Kind = TlaValue.K.Int, Int = i + 1 }, x)),
+        TlaValue.K.Record => v.Fields.Select(f => (new TlaValue { Kind = TlaValue.K.Str, Str = f.Key }, f.Val)),
+        TlaValue.K.Func => v.Pairs,
+        _ => Enumerable.Empty<(TlaValue, TlaValue)>(),
+    };
+
     static string Show(TlaWriter.MapVar x, TlaValue? v)
     {
         if (v is null) return "?";
         if (x.Kind == "Lock") return v.Kind == TlaValue.K.Int && v.Int == 0 ? "free" : $"held by caller {Plain(v)}";
         if (x.Kind == "Failure") return v.Str == "none" ? "none" : v.Str;
+        if (x.Kind is "Field" or "Local" or "Temp")
+            switch (x.Type)
+            {
+                case "Str": return Item(v, null);
+                case "List" or "Queue": return "[" + string.Join(", ", SeqItems(v).Select(i => Item(i, x.EnumName))) + "]";
+                case "Set": return v.Items.Count == 0 ? "{}" : "{ " + string.Join(", ", v.Items.Select(i => Item(i, x.EnumName))) + " }";
+                case "Dict":
+                {
+                    var pairs = DictPairs(v).Select(kv => $"[{Item(kv.Key, x.KeyEnum)}] = {Item(kv.Val, x.EnumName)}").ToList();
+                    return pairs.Count == 0 ? "{}" : "{ " + string.Join(", ", pairs) + " }";
+                }
+            }
         if (v.Kind == TlaValue.K.Str && x.EnumName is not null) return $"{x.EnumName}.{v.Str}";
         if (v.Kind == TlaValue.K.Tuple && x.EnumName is not null) return "[" + string.Join(", ", v.Items.Select(i => $"{x.EnumName}.{i.Str}")) + "]";
         return Plain(v);
