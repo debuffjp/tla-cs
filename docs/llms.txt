@@ -4,12 +4,12 @@
 
 ## Use it
 - Write a small model class marked [TlaModel(Callers = 2)] in a file named Name.Model.cs. Fields are the state; public methods are what callers do.
-- Run: dotnet tla check Name.Model.cs. Exit 0 = every check passed; 12 = an invariant broke; 13 = a liveness property broke; 150 = the model uses unsupported C# (the message gives file:line and a reason).
+- Run: dotnet tla check Name.Model.cs. Exit 0 = every check passed; 12 = an invariant broke or callers got stuck; 13 = a liveness property broke; 150 = the model uses unsupported C# (the message gives file:line and a reason).
 - Outside calls (database, network) are private methods marked [Stub]; awaiting one lets other callers run. A stub's result comes from [Values(...)], [Range(min, max)] or its type (bool, enum). Add [Throws(typeof(E))] if the call can fail.
 - Awaiting another model method runs its body inside the caller's call (returns and exceptions included). await Task.WhenAll(A(), B()) runs model methods as interleaving branches.
 - Channels: Channel.CreateBounded<T>(n) with ReadAsync, WriteAsync, TryRead, TryWrite, Reader.Count. Models with locks, semaphores, channels or WhenAll also check that no caller gets stuck.
 - Parameters of public methods need [Values(...)] or [Range(min, max)] unless they are bool or an enum.
-- Checks: [Invariant] bool methods (expression-bodied, no parameters); [Eventually]; [LeadsTo(nameof(Other))]; Debug.Assert; throw.
+- Checks: [Invariant] bool methods (expression-bodied, no parameters); [Eventually]; [LeadsTo(nameof(Other))]; Debug.Assert; exceptions nothing catches.
 - Interleaving: AtAwait (default, callers switch only at await) or Interleave.AtSharedAccess (every field access is a step; count++ is two steps; lock, Interlocked, SemaphoreSlim matter).
 - Fairness: steps after the first await of a started call are weakly fair; mark a method [Fair] if it must keep getting called.
 

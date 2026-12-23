@@ -159,8 +159,6 @@ public static class TlaWriter
         return sb.ToString();
     }
 
-    // ---------------------------------------------------------------------------------------------- source map
-
     public sealed class SourceMap
     {
         public string Module { get; set; } = "";

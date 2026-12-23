@@ -4,7 +4,6 @@ namespace CsTla.Tool;
 
 public enum TypeKind { Int, Bool, Enum, Array, Str, Seq }
 
-/// <summary>The TLA+ type of a model variable or parameter.</summary>
 public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyList<string>? Members = null, TlaType? Elem = null, int Length = 0)
 {
     public static readonly TlaType Int = new(TypeKind.Int);
@@ -35,7 +34,6 @@ public sealed class StateVar
     public string? Method { get; init; }
     public required string Init { get; init; }
     public string Comment { get; init; } = "";
-    public (int Min, int Max)? Range { get; init; }
 }
 
 /// <summary>One way through a segment: its conditions and the new value of every variable it changes.</summary>
@@ -119,7 +117,7 @@ public static class Tla
         "ASSUME","ASSUMPTION","AXIOM","CASE","CHOOSE","CONSTANT","CONSTANTS","DOMAIN","ELSE","ENABLED","EXCEPT","EXTENDS",
         "IF","IN","INSTANCE","LET","LOCAL","MODULE","OTHER","SF_","SUBSET","THEN","THEOREM","UNCHANGED","UNION","VARIABLE",
         "VARIABLES","WF_","WITH","Init","Next","Spec","vars","pc","Callers","Fairness","Bounds","BOOLEAN","TRUE","FALSE","Nat","Int",
-        "c","failedAt","NoFailures",
+        "c","failedAt","NoFailures","NoStuckCallers","thrown","Len","Head","Tail","Append",
     };
 
     public static string Ident(string name) => Reserved.Contains(name) ? name + "_" : name;

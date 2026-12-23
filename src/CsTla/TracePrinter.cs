@@ -61,7 +61,7 @@ public static class TracePrinter
                 callerId = st.Args[0].Int;
                 caller = $"caller {callerId}";
             }
-            string desc = act is null ? st.Action : Describe(map, act, st);
+            string desc = act is null ? st.Action : Describe(act, st);
             string loc = act is null ? "" : $"{map.Source}:{act.Line}";
             sb.AppendLine($"  {i,2}  {caller,-9}  {desc}".PadRight(78) + "  " + loc);
 
@@ -90,7 +90,7 @@ public static class TracePrinter
                 if (a is null || b is null) continue;
                 if (x.PerCaller)
                 {
-                    if (x.Kind == "Local") continue; // locals are shown only when they matter, through the fields they feed
+                    if (x.Kind == "Local") continue; // per-caller locals would crowd the trace; the fields they feed show the effect
                     for (long c = 1; c <= map.Callers; c++)
                     {
                         var ea = a.At(c); var eb = b.At(c);
@@ -144,7 +144,7 @@ public static class TracePrinter
         return sb.ToString();
     }
 
-    static string Describe(TlaWriter.SourceMap map, TlaWriter.MapAction act, TraceState st)
+    static string Describe(TlaWriter.MapAction act, TraceState st)
     {
         var argVals = st.Args.Skip(act.PerCaller ? 1 : 0).ToList();
         var names = act.Params.Where(p => p != "c").ToList();

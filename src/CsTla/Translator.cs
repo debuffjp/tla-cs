@@ -12,24 +12,21 @@ namespace CsTla.Tool;
 /// </summary>
 public sealed class Translator
 {
-    // ---- inputs -------------------------------------------------------------------------------------------
     readonly ModelLoader.Loaded _l;
     readonly INamedTypeSymbol _type;
     readonly bool _storeAll;
     readonly HashSet<string> _storedSet;
     SemanticModel Sem => _l.Semantic;
 
-    // ---- outputs ------------------------------------------------------------------------------------------
     readonly SpecModel _spec;
     /// <summary>Locals whose value was read from a previous segment (pass 1 fills it; pass 2 stores only these).</summary>
     public HashSet<string> ReadFromStorage { get; } = new();
 
-    // ---- state --------------------------------------------------------------------------------------------
     readonly Dictionary<ISymbol, StateVar> _fieldVars = new(SymbolEqualityComparer.Default);
     readonly HashSet<string> _globals = new();
     bool _usesFailure;
     bool _blocking;
-    public bool UsesSequences { get; private set; }
+    bool _usesSequences;
     readonly Dictionary<string, ITypeSymbol> _exceptionTypes = new();
     const string FailVar = "failedAt";
     const int MaxUnroll = 16;
@@ -67,7 +64,6 @@ public sealed class Translator
         return pass2.Build();
     }
 
-    // ===================================================================================================== build
 
     SpecModel Build()
     {
@@ -84,7 +80,6 @@ public sealed class Translator
             methodResults.Add((ctx, TranslateMethod(ctx)));
         }
 
-        // Variables: fields first, then locals and temps, then the failure flag and the program counter.
         foreach (var (ctx, _) in methodResults) _spec.Vars.AddRange(ctx.StoredVars);
         if (_usesFailure)
         {
@@ -101,7 +96,7 @@ public sealed class Translator
                 _spec.Actions.Add(BuildAction(ctx, seg));
 
         CollectInvariants(methods);
-        _spec.UsesSequences = UsesSequences;
+        _spec.UsesSequences = _usesSequences;
         return _spec;
     }
 
@@ -163,7 +158,6 @@ public sealed class Translator
 
     int Line(SyntaxNode n) => n.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
 
-    // ==================================================================================================== fields
 
     void CollectFields()
     {
@@ -193,7 +187,7 @@ public sealed class Translator
                     if (cm.Name == "CreateUnbounded") throw new TranslationException("use Channel.CreateBounded<T>(capacity): an unbounded channel gives the checker an endless state space", v);
                     if (cm.Name != "CreateBounded" || ci.ArgumentList.Arguments.Count != 1 || Sem.GetConstantValue(ci.ArgumentList.Arguments[0].Expression).Value is not int cap)
                         throw new TranslationException("create the channel with Channel.CreateBounded<T>(capacity) and a constant capacity; BoundedChannelOptions are not supported yet", v);
-                    UsesSequences = true;
+                    _usesSequences = true;
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = new TlaType(TypeKind.Seq, Elem: elem, Length: cap), Kind = VarKind.Channel, Init = "<<>>", Comment = $"Channel {f.Name}: the queued items, at most {cap}" });
                     continue;
                 }
@@ -211,14 +205,9 @@ public sealed class Translator
                 if (tt.Kind == TypeKind.Array && v.Initializer is not null) tt = tt with { Length = ArrayLength(v.Initializer.Value) };
                 if (tt.Kind == TypeKind.Array && v.Initializer is null) throw new TranslationException("an array field needs an initializer with a fixed length, such as new int[3]", v);
                 if (tt.Kind == TypeKind.Array && init == "") init = tt.Default;
-                (int, int)? range = null;
-                var ra = Attr(f, "RangeAttribute");
-                if (ra is not null)
-                {
-                    range = ((int)ra.ConstructorArguments[0].Value!, (int)ra.ConstructorArguments[1].Value!);
-                    _spec.Constraints.Add($"{name} \\in {range.Value.Item1}..{range.Value.Item2}");
-                }
-                AddField(f, new StateVar { Name = name, CsName = f.Name, Type = tt, Kind = VarKind.Field, Init = init, Comment = $"{t.ToDisplayString()} {f.Name}", Range = range });
+                if (Attr(f, "RangeAttribute") is { } ra)
+                    _spec.Constraints.Add($"{name} \\in {ra.ConstructorArguments[0].Value}..{ra.ConstructorArguments[1].Value}");
+                AddField(f, new StateVar { Name = name, CsName = f.Name, Type = tt, Kind = VarKind.Field, Init = init, Comment = $"{t.ToDisplayString()} {f.Name}" });
             }
         }
     }
@@ -267,12 +256,12 @@ public sealed class Translator
         {
             var items = ArrayItems(e);
             if (items is null) return ""; // new T[n]: default elements
-            return "<<" + string.Join(", ", items.Select(x => ConstExpr(x, t.Elem!))) + ">>";
+            return "<<" + string.Join(", ", items.Select(x => ConstExpr(x))) + ">>";
         }
-        return ConstExpr(e, t);
+        return ConstExpr(e);
     }
 
-    string ConstExpr(ExpressionSyntax e, TlaType t)
+    string ConstExpr(ExpressionSyntax e)
     {
         var p = new Path(isStart: true);
         var ctx = MethodCtx.Constant;
@@ -297,7 +286,6 @@ public sealed class Translator
         throw new TranslationException("an array field needs a fixed length, such as new int[3]", e);
     }
 
-    // ============================================================================================ invariants
 
     void CollectInvariants(List<MethodDeclarationSyntax> methods)
     {
@@ -338,7 +326,6 @@ public sealed class Translator
         return null;
     }
 
-    // =============================================================================================== methods
 
     sealed class MethodCtx
     {
@@ -348,7 +335,7 @@ public sealed class Translator
         public string Name { get; } = "";
         public bool PerCaller { get; }
         public Dictionary<string, string> LocalNames { get; } = new();
-        public Dictionary<string, ScopeInfo> Scopes { get; } = new() { [""] = new ScopeInfo("", "", null, null, false) };
+        public Dictionary<string, ScopeInfo> Scopes { get; } = new() { [""] = new ScopeInfo("", "", null, null, 0) };
         public Dictionary<string, string> ScopeIds { get; } = new();
         public List<StateVar> StoredVars { get; } = new();
         public HashSet<string> StoredNames { get; } = new();
@@ -357,7 +344,6 @@ public sealed class Translator
         public Dictionary<string, int> Counters { get; } = new();
         /// <summary>Inlined helper parameters: symbol to the argument's expression.</summary>
         public Stack<Dictionary<ISymbol, string>> Substitutions { get; } = new();
-        public List<ActionParam> StartParams { get; } = new();
         public Dictionary<SyntaxNode, string> Temps { get; } = new();
         public Dictionary<string, string> Writes { get; } = new();
         /// <summary>WhenAll branch variable to the label where the caller waits for all branches.</summary>
@@ -372,7 +358,7 @@ public sealed class Translator
     }
 
     /// <summary>An inlined call (or a Task.WhenAll branch) running inside the caller's steps.</summary>
-    sealed record ScopeInfo(string Id, string Label, IMethodSymbol? Callee, string? ResultVar, bool IsBranch)
+    sealed record ScopeInfo(string Id, string Label, IMethodSymbol? Callee, string? ResultVar, int Branch)
     {
         public string? Parent { get; init; }
     }
@@ -553,7 +539,6 @@ public sealed class Translator
         if (ctx.StoredNames.Add(v.Name)) ctx.StoredVars.Add(v);
     }
 
-    // ============================================================================================ execution
 
     abstract record Item(SyntaxNode Node);
     sealed record StmtItem(StatementSyntax Stmt) : Item(Stmt);
@@ -693,7 +678,7 @@ public sealed class Translator
                 ResultVar = resultVar, ResultParam = resultParam,
                 BranchVar = p.Branch, JoinLabel = p.Branch is null ? null : ctx.BranchJoins[p.Branch],
                 ThrowTypes = throwTypes ?? new(), JoinBranches = joinBranches ?? new(),
-                Where = si?.Callee is null ? "" : si.Label.StartsWith("b") && si.IsBranch ? $"{si.Callee.Name} (branch {si.Label[1..].Split('_')[0]} of Task.WhenAll in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
+                Where = si?.Callee is null ? "" : si.Branch > 0 ? $"{si.Callee.Name} (branch {si.Branch} of Task.WhenAll in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
             };
             ctx.Labels[(node, key + "@" + scope)] = lab;
             ctx.Pending.Enqueue(lab);
@@ -1073,9 +1058,8 @@ public sealed class Translator
         p.Frames = PushCleanup(end, pending);
     }
 
-    // ================================================================================ expression statements
 
-    /// <summary>Runs an expression statement. Returns true when it ended the step itself (an await or a split write).</summary>
+    /// <summary>Returns true when it has already placed the path in outs or done (an await, a split write, an inlined call).</summary>
     bool ExprStatement(MethodCtx ctx, Path p, ExpressionSyntax e, SyntaxNode stmt, List<Path> outs, List<Ending> done)
     {
         switch (e)
@@ -1146,7 +1130,7 @@ public sealed class Translator
         throw new TranslationException("an awaited value can go into a local or a model field", left);
     }
 
-    /// <summary>Assigns to a field, local or array element. Under shared access, a field write that depends on a field read is split in two steps.</summary>
+    /// <summary>Under shared access, a field write that depends on a field read is split in two steps, so a lost update can show.</summary>
     bool Assign(MethodCtx ctx, Path p, ExpressionSyntax target, string? op, ExpressionSyntax? rhs, SyntaxNode stmt, List<Ending> done)
     {
         var sym = Sem.GetSymbolInfo(target is ElementAccessExpressionSyntax ea0 ? ea0.Expression : target).Symbol;
@@ -1205,7 +1189,6 @@ public sealed class Translator
     void Await(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, string? targetVar, ITypeSymbol? targetType, List<Path> outs, List<Ending> done)
     {
         var e = aw.Expression;
-        // Unwrap .ConfigureAwait(...)
         if (e is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "ConfigureAwait" } cam }) e = cam.Expression;
         var text = "await " + e.ToString();
         if (text.Length > 70) text = text[..67] + "...";
@@ -1306,14 +1289,13 @@ public sealed class Translator
         throw new TranslationException("only awaits on [Stub] methods, model methods, Task.WhenAll, Task.Yield, Task.Delay, SemaphoreSlim.WaitAsync and channel ReadAsync/WriteAsync are supported", aw);
     }
 
-    /// <summary>The model method an invocation calls, if it is one (not a stub).</summary>
     IMethodSymbol? InlineTarget(InvocationExpressionSyntax inv) =>
         Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol ms && SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type) && !HasAttr(ms, "StubAttribute") ? ms : null;
 
     static ExpressionSyntax? SingleExpressionOf(IMethodSymbol ms) =>
         ms.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax d ? SingleExpression(d) : null;
 
-    /// <summary>The scope for a call site; one per site, parent scope and WhenAll branch.</summary>
+    /// <summary>One scope per call site, parent scope and WhenAll branch, so its locals and labels are its own.</summary>
     string ScopeFor(MethodCtx ctx, SyntaxNode site, string parent, IMethodSymbol callee, string? resultVar, int branch)
     {
         var key = $"{site.SpanStart}:{branch}@{parent}";
@@ -1321,11 +1303,10 @@ public sealed class Translator
         var label = branch > 0 ? $"b{branch}_{callee.Name}{ctx.Next("scope")}" : $"{callee.Name}{ctx.Next("scope")}";
         id = (parent.Length > 0 ? parent + "/" : "") + label;
         ctx.ScopeIds[key] = id;
-        ctx.Scopes[id] = new ScopeInfo(id, label, callee, resultVar, branch > 0) { Parent = parent };
+        ctx.Scopes[id] = new ScopeInfo(id, label, callee, resultVar, branch) { Parent = parent };
         return id;
     }
 
-    /// <summary>Runs a model method's body as part of the current call, in its own scope.</summary>
     void Inline(MethodCtx ctx, Path p, InvocationExpressionSyntax inv, IMethodSymbol callee, string? resultVar, bool awaited, int branch = 0)
     {
         if (SymbolEqualityComparer.Default.Equals(callee, ctx.Sym))
@@ -1456,7 +1437,6 @@ public sealed class Translator
         return paths;
     }
 
-    /// <summary>The channel field behind ch.Writer or ch.Reader.</summary>
     StateVar? ChannelOf(ExpressionSyntax e, string side) =>
         e is MemberAccessExpressionSyntax { Name.Identifier.Text: var n } ma && n == side && FieldVarOf(ma.Expression) is { Kind: VarKind.Channel } v ? v : null;
 
@@ -1542,17 +1522,13 @@ public sealed class Translator
         if (ct == "CsTla.Tla" && ms.Name == "Assume") { AddCond(p, Expr(p, args[0].Expression, ctx)); return false; }
         if (SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type))
         {
-            if (HasAttr(ms, "StubAttribute"))
-            {
-                if (ThrowsTypes(ms).Count > 0) throw new TranslationException($"{ms.Name} is marked [Throws]; await it so the checker can try both outcomes", inv);
-                return false; // an outside call with no effect on the model
-            }
-            throw new TranslationException($"internal: {ms.Name} should have been inlined", inv);
+            // Only stubs reach here (other model methods are inlined); a stub call that is not awaited changes nothing.
+            if (ThrowsTypes(ms).Count > 0) throw new TranslationException($"{ms.Name} is marked [Throws]; await it so the checker can try both outcomes", inv);
+            return false;
         }
         throw new TranslationException($"calls to {ct}.{ms.Name} are not supported in a model", inv);
     }
 
-    /// <summary>Interlocked operations update a field atomically and return a value.</summary>
     string Interlocked(MethodCtx ctx, Path p, IMethodSymbol ms, InvocationExpressionSyntax inv)
     {
         var args = inv.ArgumentList.Arguments;
@@ -1583,7 +1559,6 @@ public sealed class Translator
         return Sem.GetSymbolInfo(e).Symbol is IFieldSymbol f && _fieldVars.TryGetValue(f, out var v) ? v : null;
     }
 
-    // ============================================================================================ expressions
 
     string Read(MethodCtx ctx, Path p, string name)
     {
@@ -1600,14 +1575,14 @@ public sealed class Translator
             ReadFromStorage.Add(name);
             return $"{name}[c]";
         }
-        if (_storeAll) return "0";
         throw new TranslationException($"internal: {name} read before it was assigned in this step");
     }
 
     string Expr(Path p, ExpressionSyntax e, MethodCtx ctx)
     {
+        // Names go through Name(): Roslyn gives enum members an int value, but in TLA+ they are strings.
         var cv = Sem.GetConstantValue(e);
-        if (cv.HasValue && e is not IdentifierNameSyntax { } && e is not MemberAccessExpressionSyntax)
+        if (cv.HasValue && e is not (IdentifierNameSyntax or MemberAccessExpressionSyntax))
         {
             if (cv.Value is bool b) return b ? "TRUE" : "FALSE";
             if (cv.Value is int or long or short or byte) return Convert.ToString(cv.Value, System.Globalization.CultureInfo.InvariantCulture)!;
@@ -1751,7 +1726,6 @@ public sealed class Translator
         throw new TranslationException($"calls to {ct}.{ms.Name} are not supported in an expression", inv);
     }
 
-    // ============================================================================================== actions
 
     TlaAction BuildAction(MethodCtx ctx, SegmentResult seg)
     {
