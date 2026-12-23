@@ -83,6 +83,21 @@ public static class TracePrinter
                 }
                 else if (!a.Equals(b)) changes.Add($"{x.CsName} {Show(x, a)} -> {Show(x, b)}");
             }
+            // A split write that writes back the value already there: the other caller's update is lost.
+            var wlab = act is null ? null : map.Labels.FirstOrDefault(l => l.Name == act.Name && l.Writes is not null);
+            if (wlab is not null && !changes.Any(c => c.StartsWith(wlab.Writes + " ")))
+            {
+                var fv = shown.FirstOrDefault(x => x.CsName == wlab.Writes);
+                if (fv is not null) changes.Add($"{wlab.Writes} stays {Show(fv, st.Vars.GetValueOrDefault(fv.Name))}: it writes back a value read before the other caller's write");
+            }
+            foreach (var x in map.Vars.Where(x => x.Kind == "Temp"))
+            {
+                var a = prev.Vars.GetValueOrDefault(x.Name)?.At(callerId);
+                var b = st.Vars.GetValueOrDefault(x.Name)?.At(callerId);
+                var lab = map.Labels.FirstOrDefault(l => l.Name == st.Vars.GetValueOrDefault("pc")?.At(callerId)?.Str && l.Writes is not null);
+                if (b is not null && lab is not null && (a is null || !a.Equals(b) || act?.Kind != "Step"))
+                    changes.Insert(0, $"reads {lab.Writes} and computes {Plain(b)} for `{x.CsName}`");
+            }
             if (changes.Count > 0) notes.Add(string.Join(", ", changes));
             foreach (var n in notes) sb.AppendLine(new string(' ', 17) + n);
         }

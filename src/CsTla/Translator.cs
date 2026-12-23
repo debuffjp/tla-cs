@@ -296,6 +296,7 @@ public sealed class Translator
         public Stack<Dictionary<ISymbol, string>> Substitutions { get; } = new();
         public List<ActionParam> StartParams { get; } = new();
         public Dictionary<SyntaxNode, string> Temps { get; } = new();
+        public Dictionary<string, string> Writes { get; } = new();
 
         MethodCtx() { }
         public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller)
@@ -362,7 +363,7 @@ public sealed class Translator
             results.Add(new SegmentResult(actionName, kind, lab.Name, false, lp, ends, lab.Line, desc));
         }
         foreach (var lab in ctx.Labels.Values.OrderBy(l => l.Name))
-            _spec.Labels.Add(new LabelInfo { Name = lab.Name, Method = s.Name, Line = lab.Line, Text = lab.Text });
+            _spec.Labels.Add(new LabelInfo { Name = lab.Name, Method = s.Name, Line = lab.Line, Text = lab.Text, Writes = ctx.Writes.GetValueOrDefault(lab.Name) is { } w ? _spec.Vars.First(v => v.Name == w).CsName : null });
         return results;
     }
 
@@ -443,6 +444,7 @@ public sealed class Translator
     sealed record AcquireItem(SyntaxNode Node, string Var, bool IsSemaphore, string Text) : Item(Node);
     sealed record ReleaseItem(SyntaxNode Node, string Var, bool IsSemaphore) : Item(Node);
     sealed record ForCheckItem(ForStatementSyntax For) : Item(For);
+    sealed record FinallyItem(BlockSyntax Block) : Item(Block);
 
     sealed record Frame(IReadOnlyList<Item> Items, int Index);
 
@@ -483,6 +485,38 @@ public sealed class Translator
 
     static bool HasMore(Path p) => p.Frames.Any(f => f.Index < f.Items.Count);
 
+    /// <summary>A branch that only returns touches nothing more, so it needs no step of its own.</summary>
+    static bool NextIsPlainReturn(Path p)
+    {
+        var top = p.Frames.FirstOrDefault(f => f.Index < f.Items.Count);
+        if (top is null) return false;
+        var item = top.Items[top.Index];
+        var stmt = item is StmtItem { Stmt: BlockSyntax { Statements.Count: 1 } b } ? b.Statements[0] : (item as StmtItem)?.Stmt;
+        if (stmt is not ReturnStatementSyntax { Expression: null }) return false;
+        return !p.Frames.Any(f => f.Items.Skip(f.Index).Any(i => i is FinallyItem or ReleaseItem));
+    }
+
+    /// <summary>The C# the caller will run next, for labels and traces.</summary>
+    (string Text, int Line)? NextText(ImmutableStack<Frame> frames)
+    {
+        foreach (var f in frames)
+        {
+            if (f.Index >= f.Items.Count) continue;
+            SyntaxNode node = f.Items[f.Index] switch
+            {
+                StmtItem { Stmt: BlockSyntax b } when b.Statements.Count > 0 => b.Statements[0],
+                FinallyItem fi => fi.Block,
+                var it => it.Node,
+            };
+            if (f.Items[f.Index] is FinallyItem) return ("the finally block", Line(node));
+            if (f.Items[f.Index] is ReleaseItem) return ("the end of the lock", Line(node));
+            var first = node.ToString().Split('\n')[0].Trim();
+            if (first.Length > 48) first = first[..45] + "...";
+            return ($"`{first}`", Line(node));
+        }
+        return null;
+    }
+
     List<Ending> Run(MethodCtx ctx, Path start)
     {
         var work = new Stack<Path>();
@@ -504,7 +538,7 @@ public sealed class Translator
 
     /// <summary>Ends the current step: the caller will next run the given continuation from a new label.</summary>
     void EndAt(MethodCtx ctx, Path p, SyntaxNode node, string tag, ImmutableStack<Frame> frames, string text, List<Ending> done,
-        string? resultVar = null, ActionParam? resultParam = null)
+        string? resultVar = null, ActionParam? resultParam = null, int line = 0)
     {
         if (!ctx.PerCaller) throw new TranslationException($"{ctx.Sym!.Name} runs as one atomic step, so it cannot wait here; make it async", node);
         if (!ctx.Labels.TryGetValue((node, tag), out var lab))
@@ -512,7 +546,7 @@ public sealed class Translator
             lab = new LabelRec
             {
                 Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}",
-                Frames = frames, Line = Line(node), Text = text, Tag = tag,
+                Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag,
                 ResultVar = resultVar, ResultParam = resultParam,
             };
             ctx.Labels[(node, tag)] = lab;
@@ -555,6 +589,10 @@ public sealed class Translator
                 p.AtStart = false;
                 AfterSimple(ctx, p, ei.Expr, outs, done);
                 return;
+            case FinallyItem fin:
+                p.Push(fin.Block.Statements.Select(x => (Item)new StmtItem(x)).ToList());
+                outs.Add(p);
+                return;
             case ForCheckItem fc:
                 Loop(ctx, p, fc.For, fc.For.Condition, () => new Item[] { new StmtItem(fc.For.Statement) }
                     .Concat(fc.For.Incrementors.Select(i => (Item)new ExprItem(i))).Append(fc).ToArray(), outs, done);
@@ -571,7 +609,8 @@ public sealed class Translator
         if (_spec.SharedAccess && p.Touched && HasMore(p))
         {
             p.Touched = false;
-            EndAt(ctx, p, node, "step", p.Frames, $"line {Line(node)}", done);
+            var (txt, ln) = NextText(p.Frames) ?? ($"line {Line(node)}", 0);
+            EndAt(ctx, p, node, "step", p.Frames, txt, done, line: ln);
             return;
         }
         outs.Add(p);
@@ -632,13 +671,17 @@ public sealed class Translator
                 return;
             }
             case ReturnStatementSyntax:
-                ReleaseAll(ctx, p);
-                done.Add(new Ending(p, "idle"));
+                Unwind(p, outs, done);
                 return;
             case ThrowStatementSyntax th:
-                ReleaseAll(ctx, p);
                 Fail(p, th, Tla.Str($"throw at {_spec.SourceFile}:{Line(th)}"));
-                done.Add(new Ending(p, "idle"));
+                Unwind(p, outs, done);
+                return;
+            case TryStatementSyntax ts:
+                if (ts.Catches.Count > 0) throw new TranslationException("try/catch is not supported yet; try/finally is", ts);
+                if (ts.Finally is null) { p.Push(new StmtItem(ts.Block)); outs.Add(p); return; }
+                p.Push(new StmtItem(ts.Block), new FinallyItem(ts.Finally.Block));
+                outs.Add(p);
                 return;
             case WhileStatementSyntax ws:
                 Loop(ctx, p, ws, ws.Condition, () => new Item[] { new StmtItem(ws.Statement), new StmtItem(ws) }, outs, done);
@@ -678,19 +721,20 @@ public sealed class Translator
 
     void Branch(MethodCtx ctx, Path p, SyntaxNode node, string tag, bool touched, List<Path> outs, List<Ending> done)
     {
-        if (_spec.SharedAccess && touched && HasMore(p))
+        if (_spec.SharedAccess && touched && HasMore(p) && !NextIsPlainReturn(p))
         {
-            EndAtKeyed(ctx, p, node, "step", tag, p.Frames, $"the {tag} branch of line {Line(node)}", done);
+            var (txt, ln) = NextText(p.Frames) ?? ($"the {tag} branch of line {Line(node)}", 0);
+            EndAtKeyed(ctx, p, node, "step", tag, p.Frames, txt, done, ln);
             return;
         }
         outs.Add(p);
     }
 
-    void EndAtKeyed(MethodCtx ctx, Path p, SyntaxNode node, string tag, string key, ImmutableStack<Frame> frames, string text, List<Ending> done)
+    void EndAtKeyed(MethodCtx ctx, Path p, SyntaxNode node, string tag, string key, ImmutableStack<Frame> frames, string text, List<Ending> done, int line = 0)
     {
         if (!ctx.Labels.TryGetValue((node, tag + ":" + key), out var lab))
         {
-            lab = new LabelRec { Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}", Frames = frames, Line = Line(node), Text = text, Tag = tag };
+            lab = new LabelRec { Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}", Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag };
             ctx.Labels[(node, tag + ":" + key)] = lab;
             ctx.Pending.Enqueue(lab);
         }
@@ -740,11 +784,16 @@ public sealed class Translator
         p.Env[rel.Var] = rel.IsSemaphore ? $"{Tla.Paren(cur)} + 1" : "0";
     }
 
-    void ReleaseAll(MethodCtx ctx, Path p)
+    /// <summary>On return or throw: run the pending finally blocks and lock releases, innermost first, then end the call.</summary>
+    static void Unwind(Path p, List<Path> outs, List<Ending> done)
     {
+        var pending = new List<Item>();
         foreach (var f in p.Frames)
             for (int i = f.Index; i < f.Items.Count; i++)
-                if (f.Items[i] is ReleaseItem { IsSemaphore: false } r) Release(ctx, p, r);
+                if (f.Items[i] is FinallyItem or ReleaseItem) pending.Add(f.Items[i]);
+        if (pending.Count == 0) { done.Add(new Ending(p, "idle")); return; }
+        p.Frames = ImmutableStack<Frame>.Empty.Push(new Frame(pending, 0));
+        outs.Add(p);
     }
 
     // ================================================================================ expression statements
@@ -845,6 +894,7 @@ public sealed class Translator
             });
             p.AtStart = false;
             EndAt(ctx, p, stmt, "write", p.Frames.Push(new Frame(new Item[] { write }, 0)), $"the write in `{stmt.ToString().Trim()}`", done);
+            ctx.Writes[ctx.Labels[(stmt, "write")].Name] = varName;
             return true;
         }
         var cur = Read(ctx, p, varName);

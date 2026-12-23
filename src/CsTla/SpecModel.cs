@@ -72,6 +72,8 @@ public sealed class LabelInfo
     public required int Line { get; init; }
     /// <summary>What the caller is waiting at, as C# source.</summary>
     public required string Text { get; init; }
+    /// <summary>For the second half of a split write: the C# field it writes.</summary>
+    public string? Writes { get; init; }
 }
 
 public sealed class SpecModel
