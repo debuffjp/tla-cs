@@ -1,0 +1,22 @@
+---
+name: cstla-model-check
+description: Use when asked to check async or concurrent C# for races, double-spends, lost updates, stale caches or liveness, with the cstla tool (dotnet tla).
+---
+
+# Checking C# concurrency with cstla
+
+1. Find the shared state and the operations that touch it. Write a separate `Name.Model.cs`
+   with a `[TlaModel(Callers = 2)]` class: copy only the fields and the logic that matter.
+2. Replace outside calls (database, HTTP, file) with private `[Stub]` methods. Give a stub that returns a
+   value `[Values(...)]` or `[Range(min, max)]` unless it returns bool or an enum.
+3. Give every public method parameter `[Values(...)]` or `[Range(min, max)]` unless it is bool or an enum.
+4. Write what must stay true as `[Invariant] bool X() => ...;`, and what must eventually happen as
+   `[Eventually]` or `[LeadsTo(nameof(Y))]`.
+5. Bound anything that can grow forever: a guard such as `if (version >= 2) return;`, or `[Range]` on the field.
+6. Choose the interleaving: leave the default for async code on one context; use
+   `Interleave = Interleave.AtSharedAccess` for thread-pool code.
+7. Run `dotnet tla check Name.Model.cs`. On exit 150, fix the construct the message names, then rerun.
+8. On exit 12 or 13, read the trace bottom-up: the last step breaks the check, earlier steps show the
+   interleaving that set it up. Propose a fix in the real code, mirror it in the model, and rerun until it passes.
+9. Report the trace and the fix. Say what the model leaves out (memory reordering, unmodelled callers),
+   because a pass covers only what the model describes.
