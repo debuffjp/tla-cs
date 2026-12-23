@@ -1,166 +1,145 @@
-# cstla: model-check async C# with TLA+
+# cstla
 
-cstla reads a small C# model class, splits every async method at each `await`, writes readable TLA+,
-runs the TLC model checker and prints any failure as a sequence of C# calls.
+cstla finds race conditions in async C#. You describe your shared state in a small C# class. cstla tries
+every way that concurrent calls can interleave at their `await`s, and if one of them breaks a rule you
+wrote, it prints it as a list of C# calls.
 
-```
-$ dotnet tla check samples/AsyncCache/Cache.Model.cs
+You don't need to know TLA+. cstla uses the TLA+ model checker (TLC) to do the search and keeps the
+generated spec next to your file in case you want to read it.
 
-Invariant NeverStale is broken (Cache.Model.cs:36) after 3 steps:
+Status: early (0.2). It handles a deliberately small part of C#, listed below.
 
-     start      cached = false, value = 0, version = 0, inFlight = 0
-   1  caller 1   GetOrLoadAsync() starts                               Cache.Model.cs:14
-                 waits at `await LoadFromDbAsync()` (line 19)
-                 inFlight 0 -> 1
-   2             Invalidate()                                          Cache.Model.cs:25
-                 version 0 -> 1
-   3  caller 1   GetOrLoadAsync resumes after `await LoadFromDbAsync()` Cache.Model.cs:19
-                 returns
-                 cached false -> true, inFlight 1 -> 0
-     end        cached = true, value = 0, version = 1, inFlight = 0
-```
-
-Tools that run each async method as one step (tla-ts does this) cannot see this bug, because it only
-happens when another call runs between the check and the write.
-
-## Install (local feed for now)
-
-```
-./pack.sh                                   # builds both packages into local-feed/ and smoke-tests the tool
-dotnet tool install -g CsTla.Tool --add-source ./local-feed
-```
-
-TLC needs Java 11 or newer and `tla2tools.jar` from the TLA+ project's releases
-(github.com/tlaplus/tlaplus/releases). Put the jar in `~/.cstla/`, or pass `--jar`, or set `CSTLA_TLC_JAR`.
-
-## Writing a model
-
-Put the state in a class marked `[TlaModel]`. Keep it small: the checker explores every reachable state.
+## The kind of bug it finds
 
 ```csharp
 using System.Threading.Tasks;
 using CsTla;
 
-[TlaModel(Callers = 2)]                     // two calls can be in flight at once
+[TlaModel(Callers = 2)]                        // two purchases can be in flight at once
 public class Shop
 {
-    int gold = 10;                          // fields are the state
+    int gold = 10;
+    int itemsOwned;
 
-    public async Task BuyAsync([Values(4, 6)] int price)   // public methods are what callers do
+    public async Task BuyAsync([Values(4, 6)] int price)
     {
         if (gold < price) return;
-        bool reserved = await ReserveItemAsync();          // another caller can run here
+        bool reserved = await ReserveItemAsync();   // another purchase can run here
         if (!reserved) return;
         gold -= price;
+        itemsOwned++;
     }
 
-    [Invariant] bool NeverNegative() => gold >= 0;          // must hold in every state
+    [Invariant] bool NeverNegative() => gold >= 0;
 
-    [Stub] Task<bool> ReserveItemAsync() => Task.FromResult(true);   // an outside call; its result is any bool
+    [Stub] Task<bool> ReserveItemAsync() => Task.FromResult(true);   // stands in for the inventory service
 }
 ```
 
-The model compiles as ordinary C#: reference the `CsTla.Annotations` package, or let the tool supply the
-attributes when it checks a standalone file.
-
-| Attribute | Meaning |
-| --- | --- |
-| `[TlaModel(Callers = n, Interleave = ...)]` | The class whose fields are the state; how many calls run at once; how finely they interleave |
-| `[Invariant]`, `[Always]` | A pure bool method that must hold in every reachable state |
-| `[Eventually]` | A pure bool method that must become true in every behaviour |
-| `[LeadsTo(nameof(Q))]` | Whenever this method is true, `Q` must become true later |
-| `[Fair]` | The method keeps getting called while it can run |
-| `[Stub]` | An outside call; awaiting it lets other callers run; its result comes from `[Values]`, `[Range]` or its type |
-| `[Throws(typeof(E), ...)]` | On a stub: awaiting it can throw one of these exceptions as well as complete |
-| `[Values(...)]`, `[Range(min, max)]` | The values a parameter or stub result takes; `[Range]` on a field bounds the search |
-| `Tla.Assume(cond)` | Paths where `cond` is false are not explored |
-
-### Interleaving
-
-- `Interleave.AtAwait` (default): other callers run only at an `await`. This matches a single-threaded
-  context such as Unity's main thread or code that touches shared state only between awaits.
-  Public synchronous methods are single atomic steps that can run between any two steps of a call.
-- `Interleave.AtSharedAccess`: every statement that reads or writes a model field is its own step, and a
-  write such as `count++` is a read and a write in two steps. Use it for thread-pool code; `lock`,
-  `Interlocked` and `SemaphoreSlim` then matter. No memory reordering is modelled.
-
-### Fairness
-
-A call that has started keeps going: the steps after its first await are weakly fair, because awaited work
-completes. Starting a new call is not fair unless the method has `[Fair]`. Liveness properties
-(`[Eventually]`, `[LeadsTo]`) depend on this.
-
-## What C# is supported
-
-| Construct | Status |
-| --- | --- |
-| `int`, `bool`, enums, fixed-size arrays of those | Yes |
-| Parameters with `[Values]` or `[Range]`; `bool` and enum parameters take every value | Yes |
-| `if`/`else`, `return`, `while` and `for` with a small bound | Yes |
-| `try`/`catch`/`finally`, `throw`, `throw;`, catch by type or base type | Yes |
-| `await` on `[Stub]` methods (with `[Throws]` for failures), `Task.Yield`, `Task.Delay` | Yes |
-| `await` on another model method, with its return value and its exceptions | Yes: its body runs inside the caller's call |
-| Calling a private sync helper as a statement or `var x = Helper(...)` | Yes, with returns |
-| `await Task.WhenAll(A(), B())` on model methods | Yes: branches interleave; the first exception in argument order is rethrown |
-| `Channel.CreateBounded<T>(n)`: `ReadAsync`, `WriteAsync`, `TryRead`, `TryWrite`, `Reader.Count` | Yes |
-| `lock`, `Interlocked`, `SemaphoreSlim` (`WaitAsync`, `Wait`, `Release`, `CurrentCount`) | Yes |
-| `Debug.Assert`, and exceptions nothing catches (reported as failures) | Yes |
-| Catch filters (`when`), using the exception object, recursion | No: stops with the line and a reason |
-| Unbounded channels, `Complete`, `ReadAllAsync`, `await foreach` | No: stops with the line and a reason |
-| Results of `Task.WhenAll`, lists of tasks, `Task.WhenAny`, `Task.Run`, a WhenAll inside a WhenAll branch | No: stops with the line and a reason |
-| `return await` inside a called method, collections, strings, floats, memory reordering | No: stops with the line and a reason |
-
-### Waits that complete at once
-
-`await sem.WaitAsync()` takes a free slot without pausing, and a channel `ReadAsync` or `WriteAsync` that can
-go ahead does so in the same step, as in .NET. Only a real wait (no slot, empty or full channel) or an await on a
-stub lets other callers run. A `Task.WhenAll` whose branches all finish without pausing also completes at once.
-
-### Stuck callers
-
-When a model uses locks, semaphores, channels or `Task.WhenAll`, cstla adds one more check: a caller in the middle
-of a call must always be able to continue. If every such caller is waiting and nothing can run, the report says
-which callers are stuck and where. Keep in mind that `Callers` is the number of calls in flight: if all of them
-can block, the model may report a hang that more callers would avoid.
-
-## Commands
-
 ```
-dotnet tla check <Model.cs>      translate, run TLC, print failures as C# calls
-dotnet tla translate <Model.cs>  write Module.tla, Module.cfg and Module.map.json only
-dotnet tla run <Module.tla>      run TLC on an already translated module
+$ dotnet tla check Shop.Model.cs
+Shop.Model.cs: 4 variables, 2 actions, 1 invariant, 0 properties -> .tla/Shop.tla
+
+Invariant NeverNegative is broken (Shop.Model.cs:21) after 4 steps:
+
+     start      gold = 10, itemsOwned = 0
+   1  caller 1   BuyAsync(6) starts                                             Shop.Model.cs:12
+                 waits at `await ReserveItemAsync()` (line 15)
+   2  caller 2   BuyAsync(6) starts                                             Shop.Model.cs:12
+                 waits at `await ReserveItemAsync()` (line 15)
+   3  caller 1   BuyAsync resumes after `await ReserveItemAsync()`, gets true   Shop.Model.cs:15
+                 returns
+                 gold 10 -> 4, itemsOwned 0 -> 1
+   4  caller 2   BuyAsync resumes after `await ReserveItemAsync()`, gets true   Shop.Model.cs:15
+                 returns
+                 gold 4 -> -2, itemsOwned 1 -> 2
+     end        gold = -2, itemsOwned = 2
+
+(28 distinct states explored in 0.9s; TLA+ in .tla/Shop.tla)
 ```
 
-Options: `--out <dir>` (default `.tla/` next to the model), `--workers <n|auto>`, `--continue` (report every
-broken check), `--jar <path>`, `--verbose`.
+Each numbered step runs without interruption; other calls can only run between steps. Here both purchases
+pass the gold check before either takes the gold. No threads are involved: an `await` is enough. Checking
+`gold` again after the await, in the same step that takes it, fixes it, and cstla then reports
+`All checks passed` (`samples/GameShopFixed`).
 
-Exit codes: 0 passed, 11 deadlock, 12 invariant broken, 13 property broken, 150 translation error,
-75 TLC failed, 3 Java or TLC missing, 2 usage.
+## Try it
+
+You need the .NET 10 SDK and Java 11 or newer. The tool is not on NuGet yet, so from a clone of this
+repository, install it from a local package feed:
+
+```
+./pack.sh                                                    # builds the packages into ./local-feed
+dotnet tool install -g CsTla.Tool --add-source ./local-feed
+mkdir -p ~/.cstla
+curl -L -o ~/.cstla/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+dotnet tla check samples/GameShop/Shop.Model.cs
+```
+
+If `dotnet tla` is not found, add `~/.dotnet/tools` to your `PATH`.
+
+`dotnet tla check` exits with 0 when every check passes, 12 when an invariant breaks and 13 when a liveness
+property breaks, so it can run in CI.
+
+## Writing a model
+
+A model is a C# file with one class marked `[TlaModel]`. Copy in only the state and logic that matter, and
+keep it small: the checker explores every reachable state.
+
+- **Fields** are the state: `int`, `bool`, enums, fixed-size arrays, `SemaphoreSlim`, bounded channels.
+- **Public methods** are what callers do. Give parameters `[Values(...)]` or `[Range(min, max)]`.
+- **Outside calls** (database, network) are `[Stub]` methods. Awaiting one lets other callers run. Add
+  `[Throws(typeof(E))]` if the call can fail.
+- **Rules** are `[Invariant] bool X() => ...;` methods, plus `Debug.Assert`. `[Eventually]` and
+  `[LeadsTo]` check that something good happens in the end.
+- **Your own async helpers** can stay: awaiting another method of the model runs its body as part of the call.
+
+It also handles try/catch/finally, `Task.WhenAll` of model methods, `lock`, `Interlocked`, `SemaphoreSlim`
+and `System.Threading.Channels`. For thread-pool code, `[TlaModel(Interleave = Interleave.AtSharedAccess)]`
+makes every field read or write its own step, so `count++` can lose an update.
+
+When a construct is not supported, cstla stops with the file, line and reason rather than guessing. Not
+supported yet: catch filters, recursion, unbounded channels, the results of `Task.WhenAll`, `Task.WhenAny`,
+`Task.Run`, collections, strings and floats.
+
+A pass means no order of calls breaks your rules within the bounds you set (the number of callers and the
+values you listed). It says nothing about code you left out of the model.
+
+[docs/reference.md](docs/reference.md) has every attribute, the exact interleaving and fairness rules, the
+full list of supported C#, the commands and exit codes.
 
 ## Samples
 
-| Sample | Shows | Result |
-| --- | --- | --- |
-| AsyncCache / AsyncCacheFixed | Cache stampede and stale write across an await | Broken / passes |
-| GameShop / GameShopFixed / GameShopSemaphore | Double-spend; fixed by a re-check or a `SemaphoreSlim` | Broken / passes / passes |
-| SeatBooking | Double sale caught by `Debug.Assert`, enums and arrays | Broken |
-| Counter / CounterInterlocked / CounterLock | Lost `count++` in thread-pool code | Broken / passes / passes |
-| Lobby / LobbyFair | A full lobby that never empties unless the matcher is `[Fair]` | Broken (liveness) / passes |
-| Checkout / CheckoutFixed | A declined card loses the item: try/catch, `[Throws]`; fixed with catch and finally | Broken / passes |
-| Wallet / WalletFixed | Overdraft across two awaited helper methods; fixed by a re-check that throws to the caller | Broken / passes |
-| Rewards / RewardsFixed | Coins lost between two `Task.WhenAll` branches, with one caller | Broken / passes |
-| Matchmaker / MatchmakerFixed | Two matchers each take one player and wait forever on a channel; fixed with `TryRead` | Stuck / passes |
-| Unsupported, UnsupportedCatchFilter, UnsupportedRecursion, UnsupportedUnboundedChannel, UnsupportedWhenAllResult | The error message for unsupported code | Translation error |
+Each bug in `samples/` has a fixed version next to it that passes:
+
+| Sample | Bug |
+| --- | --- |
+| GameShop | Two purchases both pass the gold check |
+| AsyncCache | Two loads at once, and a stale value cached after an invalidation |
+| Checkout | A declined card loses the item |
+| Wallet | An overdraft across two awaited helper methods |
+| Rewards | Coins lost between two `Task.WhenAll` branches, with a single caller |
+| Matchmaker | Two matchers each take one player from a channel and wait forever |
+| Counter | A lost `count++` in thread-pool code |
+| Lobby | A full lobby never empties because nothing keeps the matcher running (liveness) |
+| SeatBooking | A seat sold twice, caught by `Debug.Assert` |
+
+## How it relates to tla-ts
+
+cstla is modelled on [tla-ts](https://github.com/aidenybai/tla-ts), which model-checks TypeScript with TLA+,
+and uses the same exit codes for a pass, a broken invariant and a broken liveness property (0, 12 and 13).
+The main difference is in async code. tla-ts runs an exported async function as one step, through all its
+awaits, so to find a race across an `await` its docs suggest splitting the function by hand into one action
+per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). cstla does that split for you.
 
 ## Development
 
-`check.sh` is the only test entry point, and it never repeats work whose inputs have not changed: it rebuilds
-only when `src/` changed, re-translates a sample only when `src/` or that sample changed (diffing against
-`samples/<name>/expected/`), and re-runs TLC only when the emitted TLA+, the expectation or the jar changed.
-`--all` ignores the stamps, `--accept <sample>` takes new golden TLA+.
+`./check.sh` is the only test entry point, and it skips work whose inputs have not changed. It rebuilds when
+`src/` changes, re-translates a sample when `src/` or the sample changes (diffing against the golden `.tla`
+in `samples/<name>/expected/`), and re-runs TLC only when the emitted TLA+, the expectation or the TLC jar
+changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+.
 
-## Credits and licence
+## Licence
 
-MIT licence. The CLI shape, exit codes and attribute names follow [tla-ts](https://github.com/aidenybai/tla-ts).
-TLC is part of the TLA+ tools by Leslie Lamport and the TLA+ community. This project is not affiliated with
-or endorsed by the TLA+ Foundation.
+MIT. TLC is part of the TLA+ tools by Leslie Lamport and contributors. cstla is not affiliated with the
+TLA+ Foundation.

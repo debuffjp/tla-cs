@@ -23,4 +23,4 @@
 - "...and then steps A to B repeat forever" ends a liveness failure.
 
 ## Files
-- README.md: full guide. samples/: worked models with expected results. docs/agent-skill/SKILL.md: steps for coding agents.
+- README.md: what it does and how to install it. docs/reference.md: every attribute, rule and command. samples/: worked models with expected results. docs/agent-skill/SKILL.md: steps for coding agents.

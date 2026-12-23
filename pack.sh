@@ -12,7 +12,8 @@ dotnet tool install CsTla.Tool --tool-path "$TOOLS" --add-source ./local-feed --
 cp samples/GameShop/Shop.Model.cs "$TOOLS/"
 cd "$TOOLS"
 set +e
-PATH="$TOOLS:$PATH" dotnet tla check Shop.Model.cs --jar "$OLDPWD/tools/tla2tools.jar" > smoke.log 2>&1
+JAR_ARG=(); [[ -f "$OLDPWD/tools/tla2tools.jar" ]] && JAR_ARG=(--jar "$OLDPWD/tools/tla2tools.jar")
+PATH="$TOOLS:$PATH" dotnet tla check Shop.Model.cs "${JAR_ARG[@]}" > smoke.log 2>&1
 code=$?
 set -e
 cat smoke.log

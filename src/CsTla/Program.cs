@@ -98,7 +98,8 @@ static class Cli
         WriteIfChanged(Path.Combine(outDir, spec.ModuleName + ".cfg"), TlaWriter.Config(spec));
         WriteIfChanged(Path.Combine(outDir, spec.ModuleName + ".map.json"), TlaWriter.Map(spec));
         int actions = spec.Actions.Count;
-        Console.WriteLine($"{spec.SourceFile}: {spec.Vars.Count} variables, {actions} actions, {spec.Invariants.Count} invariants, {spec.Properties.Count} properties -> {Rel(tla)}");
+        static string N(int n, string word) => $"{n} {word}{(n == 1 ? "" : "s")}";
+        Console.WriteLine($"{spec.SourceFile}: {N(spec.Vars.Count, "variable")}, {N(actions, "action")}, {N(spec.Invariants.Count, "invariant")}, {N(spec.Properties.Count, "property").Replace("propertys", "properties")} -> {Rel(tla)}");
         if (!runChecker) return Pass;
         return RunEmitted(o, tla);
     }
