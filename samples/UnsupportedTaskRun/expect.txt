@@ -1,0 +1,2 @@
+exit 150
+Bad.Model.cs:12:9: error: Task.Run is not supported yet

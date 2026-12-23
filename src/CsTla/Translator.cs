@@ -249,6 +249,7 @@ public sealed partial class Translator
             case SpecialType.System_Boolean: return TlaType.Bool;
             case SpecialType.System_String: return TlaType.Str;
         }
+        if (IsTaskType(t)) return TlaType.Int;
         if (t is INamedTypeSymbol nt && CollOf(t) is { } coll) return CollectionType(nt, coll, where, _localMaxCount);
         if (t.TypeKind == Microsoft.CodeAnalysis.TypeKind.Enum)
         {
@@ -372,6 +373,16 @@ public sealed partial class Translator
         public Dictionary<string, string> BranchJoins { get; } = new();
         /// <summary>foreach (var kv in dict): the loop variable to its key variable and the dictionary as it was when the loop began.</summary>
         public Dictionary<ISymbol, (string Key, string Snap)> KvLocals { get; } = new(SymbolEqualityComparer.Default);
+        /// <summary>Scopes of Task.WhenAny tasks, which keep running after the call that started them ends.</summary>
+        public HashSet<string> AnyScopes { get; } = new();
+        /// <summary>Per-caller variables that a call's end leaves alone, because a task started by Task.WhenAny may still use them.</summary>
+        public HashSet<string> NoReset { get; } = new();
+        /// <summary>A Task.WhenAny task's position variable to the variable that records which task finished first, and its number.</summary>
+        public Dictionary<string, (string Won, int Index)> AnyWon { get; } = new();
+        /// <summary>A task local passed to Task.WhenAny to its task's position variable.</summary>
+        public Dictionary<string, string> TaskBranch { get; } = new();
+        /// <summary>The local that holds Task.WhenAny's result to the position variables of its tasks, in order.</summary>
+        public Dictionary<string, List<string>> Winners { get; } = new();
 
         MethodCtx() { }
         public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller)
@@ -456,6 +467,14 @@ public sealed partial class Translator
             {
                 starts.AddRange(JoinPaths(ctx, lab, p));
             }
+            else if (lab.Tag == "any")
+            {
+                // Task.WhenAny resumes once one of its tasks has finished; its result is that task's number.
+                var won = Read(ctx, p, lab.JoinBranches[0]);
+                AddCond(p, $"{won} # 0");
+                if (lab.ResultVar is not null) p.Env[lab.ResultVar] = won;
+                starts.Add(p);
+            }
             else if (lab.ThrowTypes.Count > 0)
             {
                 // A stub marked [Throws]: the await either completes or throws one of its exceptions.
@@ -475,14 +494,16 @@ public sealed partial class Translator
             else starts.Add(p);
             var ends = new List<Ending>();
             foreach (var sp in starts) ends.AddRange(Run(ctx, sp));
-            var kind = lab.Tag is "await" or "join" ? ActionKind.Resume : ActionKind.Step;
+            var kind = lab.Tag is "await" or "join" or "any" ? ActionKind.Resume : ActionKind.Step;
             var actionName = lab.Tag == "await" ? lab.Name.Replace("_await", "_resume") : lab.Name;
             var who = lab.Where.Length > 0 ? lab.Where : s.Name;
-            var desc = lab.Tag is "await" or "join" ? $"{who} resumes after `{lab.Text}`" : $"{who} continues at {lab.Text}";
+            var desc = lab.Tag is "await" or "join" or "any" ? $"{who} resumes after `{lab.Text}`"
+                : lab.Tag == "delay" ? $"`{lab.Text}` started by {s.Name} finishes"
+                : $"{who} continues at {lab.Text}";
             results.Add(new SegmentResult(actionName, kind, lab.Name, false, lp, ends, lab.Line, desc)
             {
                 PcVar = lab.BranchVar ?? "pc",
-                ExtraGuards = lab.BranchVar is not null ? new() { $"pc[c] = {Tla.Str(lab.JoinLabel!)}" } : new(),
+                ExtraGuards = lab.JoinLabel is not null ? new() { $"pc[c] = {Tla.Str(lab.JoinLabel)}" } : new(),
             });
         }
         foreach (var lab in ctx.Labels.Values.OrderBy(l => l.Name))
@@ -548,14 +569,16 @@ public sealed partial class Translator
             var tt = TypeOf(t, where);
             if (tt.Kind == TypeKind.Array) throw new TranslationException("array locals are not supported; use a field", where);
             var owner = si?.Callee is { } callee ? $"{callee.Name} (called from {ctx.Sym!.Name})" : ctx.Sym!.Name;
+            if (InAnyBranch(ctx, scope)) ctx.NoReset.Add(n);
             StoreVar(ctx, new StateVar { Name = n, CsName = sym.Name, Type = tt, Kind = VarKind.Local, PerCaller = true, Method = ctx.Sym!.Name, Init = $"[c \\in Callers |-> {tt.Default}]", Comment = $"local {sym.Name} of {owner}, per caller" });
         }
         return n;
     }
 
-    string TempVar(MethodCtx ctx, TlaType t, string what)
+    string TempVar(MethodCtx ctx, TlaType t, string what, string scope = "")
     {
         var n = $"{ctx.Name}_tmp{ctx.Next("tmp")}";
+        if (InAnyBranch(ctx, scope)) ctx.NoReset.Add(n);
         StoreVar(ctx, new StateVar { Name = n, CsName = what, Type = t, Kind = VarKind.Temp, PerCaller = true, Method = ctx.Sym!.Name, Init = $"[c \\in Callers |-> {t.Default}]", Comment = $"value read by {what} before its write, per caller" });
         return n;
     }
@@ -702,9 +725,9 @@ public sealed partial class Translator
                 Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}",
                 Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag, Node = node,
                 ResultVar = resultVar, ResultParam = resultParam,
-                BranchVar = p.Branch, JoinLabel = p.Branch is null ? null : ctx.BranchJoins[p.Branch],
+                BranchVar = p.Branch, JoinLabel = p.Branch is null ? null : ctx.BranchJoins.GetValueOrDefault(p.Branch),
                 ThrowTypes = throwTypes ?? new(), JoinBranches = joinBranches ?? new(),
-                Where = si?.Callee is null ? "" : si.Branch > 0 ? $"{si.Callee.Name} (branch {si.Branch} of Task.WhenAll in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
+                Where = si?.Callee is null ? "" : si.Branch > 0 ? $"{si.Callee.Name} ({(InAnyBranch(ctx, scope) ? "task" : "branch")} {si.Branch} of {(InAnyBranch(ctx, scope) ? "Task.WhenAny" : "Task.WhenAll")} in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
             };
             ctx.Labels[(node, key + "@" + scope)] = lab;
             ctx.Pending.Enqueue(lab);
@@ -847,6 +870,12 @@ public sealed partial class Translator
                         if (ld.Declaration.Variables.Count > 1) throw new TranslationException("declare an awaited local on its own line", ld);
                         Await(ctx, p, aw, name, ((ILocalSymbol)sym).Type, outs, done);
                         return;
+                    }
+                    if (init is not null && IsTaskType(((ILocalSymbol)sym).Type) && init is not AwaitExpressionSyntax)
+                    {
+                        // A task started now and awaited by the Task.WhenAny that follows; it starts there.
+                        CheckTaskLocal(ld, v, init);
+                        continue;
                     }
                     if (init is InvocationExpressionSyntax linv && InlineTarget(linv) is { } lcallee && SingleExpressionOf(lcallee) is null)
                     {
@@ -1217,7 +1246,7 @@ public sealed partial class Translator
             // Step 1 reads (and computes) into a temp; step 2 writes. Another caller can run in between: a lost update.
             var ft = _spec.Vars.First(v => v.Name == varName).Type;
             if (!ctx.Temps.TryGetValue(stmt, out var tmp))
-                ctx.Temps[stmt] = tmp = TempVar(ctx, index is null ? ft : ft.Elem!, stmt.ToString().Trim().TrimEnd(';'));
+                ctx.Temps[stmt] = tmp = TempVar(ctx, index is null ? ft : ft.Elem!, stmt.ToString().Trim().TrimEnd(';'), p.CurScope);
             var current = Element(Read(ctx, p, varName));
             p.Env[tmp] = Compose(current, rhsExpr);
             var write = new SynthItem(stmt, q =>
@@ -1258,8 +1287,13 @@ public sealed partial class Translator
                 WhenAll(ctx, p, aw, inv, text, outs, done);
                 return;
             }
-            if (ms.ContainingType?.Name == "Task" && ms.Name is "WhenAny" or "Run")
-                throw new TranslationException($"Task.{ms.Name} is not supported yet; Task.WhenAll is", aw);
+            if (ms.ContainingType?.Name == "Task" && ms.Name == "WhenAny")
+            {
+                WhenAny(ctx, p, aw, inv, text, targetVar, outs, done);
+                return;
+            }
+            if (ms.ContainingType?.Name == "Task" && ms.Name == "Run")
+                throw new TranslationException("Task.Run is not supported yet; make the work an async model method and await it, or use Task.WhenAll or Task.WhenAny", aw);
             if (ms.Name == "WaitAsync" && inv.Expression is MemberAccessExpressionSyntax wma && FieldVarOf(wma.Expression) is { Kind: VarKind.Semaphore } sem)
             {
                 // A free slot is taken at once and the method carries on; otherwise it waits until a slot is released.
@@ -1290,7 +1324,7 @@ public sealed partial class Translator
                     AfterSimple(ctx, ready, aw, outs, done);
                     AddCond(p, $"Len({q}) = {chan.Type.Length}");
                     if (!ctx.Temps.TryGetValue(aw, out var tmp))
-                        ctx.Temps[aw] = tmp = TempVar(ctx, chan.Type.Elem!, $"the value {e} waits to write");
+                        ctx.Temps[aw] = tmp = TempVar(ctx, chan.Type.Elem!, $"the value {e} waits to write", p.CurScope);
                     p.Env[tmp] = value;
                     var write = new ChannelWriteItem(aw, chan.Name, tmp, $"`{text}`");
                     EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { write }, 0, p.CurScope)), text, done);
@@ -1331,6 +1365,11 @@ public sealed partial class Translator
                 outs.Add(p);
                 return;
             }
+        }
+        if (e is IdentifierNameSyntax && Sem.GetSymbolInfo(e).Symbol is ILocalSymbol tl && IsTaskType(tl.Type))
+        {
+            AwaitTaskLocal(ctx, p, aw, LocalName(ctx, p, tl, e), targetVar, text, outs, done);
+            return;
         }
         if (e is MemberAccessExpressionSyntax { Name.Identifier.Text: "CompletedTask" })
         {
@@ -1402,12 +1441,13 @@ public sealed partial class Translator
     void WhenAll(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, InvocationExpressionSyntax inv, string text, List<Path> outs, List<Ending> done)
     {
         if (p.Branch is not null) throw new TranslationException("Task.WhenAll inside a Task.WhenAll branch is not supported yet", aw);
-        var args = inv.ArgumentList.Arguments;
+        var args = inv.ArgumentList.Arguments.Select(a => a.Expression).ToList();
+        if (args.Count == 1 && ArrayItems(args[0]) is { } listed) args = listed.ToList();
         var callees = new List<(InvocationExpressionSyntax Call, IMethodSymbol Callee)>();
         foreach (var a in args)
         {
-            if (a.Expression is InvocationExpressionSyntax ai && InlineTarget(ai) is { IsAsync: true } cm) callees.Add((ai, cm));
-            else throw new TranslationException("each argument of Task.WhenAll must be a call to an async model method, such as Task.WhenAll(SaveAsync(1), SaveAsync(2)); lists of tasks and stubs are not supported yet", a);
+            if (a is InvocationExpressionSyntax ai && InlineTarget(ai) is { IsAsync: true } cm) callees.Add((ai, cm));
+            else throw new TranslationException("each task of Task.WhenAll must be a call to an async model method, such as Task.WhenAll(SaveAsync(1), SaveAsync(2)) or Task.WhenAll([SaveAsync(1), SaveAsync(2)]); a list of tasks built at run time is not supported", a);
         }
         if (callees.Count < 2) throw new TranslationException("Task.WhenAll needs at least two calls", inv);
         _blocking = true;
@@ -1623,7 +1663,7 @@ public sealed partial class Translator
         if (ctx.StoredNames.Contains(name))
         {
             var sv = ctx.StoredVars.First(x => x.Name == name);
-            if (p.IsStart) return DefaultOf(sv);
+            if (p.IsStart && !ctx.NoReset.Contains(name)) return DefaultOf(sv);
             ReadFromStorage.Add(name);
             return $"{name}[c]";
         }
@@ -1859,12 +1899,14 @@ public sealed partial class Translator
                 foreach (var sv in ctx.StoredVars)
                 {
                     if (sv.Name == seg.PcVar) continue;
-                    var initial = seg.IsStart ? DefaultOf(sv) : $"{sv.Name}[c]";
+                    var initial = seg.IsStart && !ctx.NoReset.Contains(sv.Name) ? DefaultOf(sv) : $"{sv.Name}[c]";
                     var final = end.Path.Env.TryGetValue(sv.Name, out var fv) ? fv : initial;
-                    if (callEnds) final = DefaultOf(sv);
+                    if (callEnds && !ctx.NoReset.Contains(sv.Name)) final = DefaultOf(sv);
                     if (final != initial) d.Updates[sv.Name] = $"[{sv.Name} EXCEPT ![c] = {final}]";
                 }
                 if (to != from) d.Updates[seg.PcVar] = $"[{seg.PcVar} EXCEPT ![c] = {Tla.Str(to)}]";
+                if (branch && to != from && (to == "done" || to.StartsWith("thrown:")) && ctx.AnyWon.TryGetValue(seg.PcVar, out var aw))
+                    d.Updates[aw.Won] = $"[{aw.Won} EXCEPT ![c] = IF {aw.Won}[c] = 0 THEN {aw.Index} ELSE {aw.Won}[c]]";
             }
         var key = string.Join("|", d.Conds) + "=>" + string.Join("|", d.Updates.OrderBy(k => k.Key).Select(k => k.Key + ":" + k.Value));
             if (seen.Add(key)) a.Disjuncts.Add(d);

@@ -74,8 +74,8 @@ public static class TracePrinter
                 if (pcAfter is not null)
                 {
                     if (pcAfter == "idle") notes.Add("returns");
-                    else if (pcAfter == "done") notes.Add("this branch finishes");
-                    else if (pcAfter.StartsWith("thrown:")) notes.Add($"this branch throws {pcAfter[7..]}");
+                    else if (pcAfter == "done") notes.Add("this task finishes");
+                    else if (pcAfter.StartsWith("thrown:")) notes.Add($"this task throws {pcAfter[7..]}");
                     else
                     {
                         var lab = map.Labels.FirstOrDefault(l => l.Name == pcAfter);
