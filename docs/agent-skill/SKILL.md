@@ -8,7 +8,8 @@ description: Use when asked to check async or concurrent C# for races, double-sp
 1. Find the shared state and the operations that touch it. Write a separate `Name.Model.cs`
    with a `[TlaModel(Callers = 2)]` class: copy only the fields and the logic that matter.
 2. Replace outside calls (database, HTTP, file) with private `[Stub]` methods. Give a stub that returns a
-   value `[Values(...)]` or `[Range(min, max)]` unless it returns bool or an enum.
+   value `[Values(...)]` or `[Range(min, max)]` unless it returns bool or an enum, and `[Throws(typeof(E))]`
+   if the call can fail. Keep the real helper methods: awaiting a model method runs its body in the caller.
 3. Give every public method parameter `[Values(...)]` or `[Range(min, max)]` unless it is bool or an enum.
 4. Write what must stay true as `[Invariant] bool X() => ...;`, and what must eventually happen as
    `[Eventually]` or `[LeadsTo(nameof(Y))]`.

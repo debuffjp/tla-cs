@@ -24,9 +24,20 @@ Init ==
 \* BuyAsync(price)  (ShopGate.Model.cs:13)
 BuyAsync_start(c, price) ==
     /\ pc[c] = "idle"
-    /\ BuyAsync_price' = [BuyAsync_price EXCEPT ![c] = price]
-    /\ pc' = [pc EXCEPT ![c] = "BuyAsync_await1"]
-    /\ UNCHANGED <<gold, itemsOwned, gate>>
+    /\ \/ /\ gate = 0
+          /\ BuyAsync_price' = [BuyAsync_price EXCEPT ![c] = price]
+          /\ pc' = [pc EXCEPT ![c] = "BuyAsync_await1"]
+          /\ UNCHANGED <<gold, itemsOwned, gate>>
+       \/ /\ gate > 0
+          /\ gold < price
+          /\ gate' = (gate - 1) + 1
+          /\ UNCHANGED <<gold, itemsOwned, BuyAsync_price, pc>>
+       \/ /\ gate > 0
+          /\ ~(gold < price)
+          /\ gate' = gate - 1
+          /\ BuyAsync_price' = [BuyAsync_price EXCEPT ![c] = price]
+          /\ pc' = [pc EXCEPT ![c] = "BuyAsync_await2"]
+          /\ UNCHANGED <<gold, itemsOwned>>
 
 \* BuyAsync resumes after `await gate.WaitAsync()`  (ShopGate.Model.cs:15)
 BuyAsync_resume1(c) ==
@@ -69,6 +80,9 @@ Fairness ==
     /\ \A c \in Callers : WF_vars(\E reserved \in BOOLEAN : BuyAsync_resume2(c, reserved))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
+
+\* [Invariant] a caller in the middle of a call can always continue
+NoStuckCallers == (\E c \in Callers : pc[c] # "idle") => ENABLED Next
 
 \* [Invariant] NeverNegative  (ShopGate.Model.cs:30)
 NeverNegative == gold >= 0

@@ -1,0 +1,2 @@
+exit 150
+error: exception filters (catch ... when) are not supported yet

@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 
 namespace CsTla.Tool;
 
-public enum TypeKind { Int, Bool, Enum, Array, Str }
+public enum TypeKind { Int, Bool, Enum, Array, Str, Seq }
 
 /// <summary>The TLA+ type of a model variable or parameter.</summary>
 public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyList<string>? Members = null, TlaType? Elem = null, int Length = 0)
@@ -18,11 +18,12 @@ public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyLi
         TypeKind.Str => "\"none\"",
         TypeKind.Enum => Tla.Str(Members![0]),
         TypeKind.Array => $"[i \\in 1..{Length} |-> {Elem!.Default}]",
+        TypeKind.Seq => "<<>>",
         _ => throw new InvalidOperationException(),
     };
 }
 
-public enum VarKind { Field, Local, Pc, Lock, Semaphore, Failure, Temp }
+public enum VarKind { Field, Local, Pc, Lock, Semaphore, Failure, Temp, Channel, BranchPc }
 
 public sealed class StateVar
 {
@@ -61,6 +62,9 @@ public sealed class TlaAction
     public required int Line { get; init; }
     public required string Description { get; init; }
     public bool Fair { get; init; }
+    /// <summary>The variable that holds this action's position (pc, or a WhenAll branch's variable).</summary>
+    public string PcVar { get; init; } = "pc";
+    public List<string> ExtraGuards { get; init; } = new();
 }
 
 public sealed record NamedExpr(string Name, string Expr, string CsName, int Line);
@@ -89,6 +93,7 @@ public sealed class SpecModel
     public List<string> Constraints { get; } = new();
     public List<LabelInfo> Labels { get; } = new();
     public bool HasCallers => Vars.Any(v => v.Kind == VarKind.Pc);
+    public bool UsesSequences { get; set; }
 }
 
 public sealed class TranslationException : Exception

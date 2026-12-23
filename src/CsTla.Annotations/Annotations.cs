@@ -50,6 +50,14 @@ namespace CsTla
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class StubAttribute : Attribute { }
 
+    /// <summary>On a [Stub]: awaiting it can throw one of these exceptions as well as complete.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class ThrowsAttribute : Attribute
+    {
+        public ThrowsAttribute(params Type[] exceptions) { Exceptions = exceptions; }
+        public Type[] Exceptions { get; }
+    }
+
     /// <summary>The values a parameter, or a stub's result, can take.</summary>
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter)]
     public sealed class ValuesAttribute : Attribute

@@ -18,17 +18,31 @@ public static class TracePrinter
             Verdict.Deadlock => "Every caller is stuck (deadlock)",
             _ => v.Name,
         };
+        if (v.Kind == Verdict.Invariant && v.Name == "NoStuckCallers" && v.States.Count > 0)
+        {
+            var last = v.States[^1];
+            var waits = new List<string>();
+            for (long c = 1; c <= map.Callers; c++)
+            {
+                var at = last.Vars.GetValueOrDefault("pc")?.At(c)?.Str;
+                if (at is null || at == "idle") continue;
+                var lab = map.Labels.FirstOrDefault(l => l.Name == at);
+                waits.Add($"caller {c} waits at {(lab is null ? at : lab.Text.StartsWith("await") ? $"`{lab.Text}` (line {lab.Line})" : lab.Text)}");
+            }
+            what = $"Callers are stuck: {string.Join(", ", waits)}, and nothing can run";
+        }
         if (v.Kind == Verdict.Invariant && v.Name == "NoFailures" && v.States.Count > 0)
         {
             var fv = map.Vars.FirstOrDefault(x => x.Kind == "Failure");
             var msg = fv is null ? null : v.States[^1].Vars.GetValueOrDefault(fv.Name)?.Str;
-            what = msg is null ? "A Debug.Assert failed or an exception was thrown" : char.ToUpperInvariant(msg[0]) + msg[1..] + " failed";
-            if (msg is not null && msg.StartsWith("throw")) what = "Exception " + msg;
+            what = msg is null ? "A Debug.Assert failed or an exception was not caught"
+                : msg.StartsWith("Debug.Assert") ? msg + " failed"
+                : "Exception: " + msg;
         }
         sb.AppendLine($"{what} after {steps} step{(steps == 1 ? "" : "s")}:");
         sb.AppendLine();
 
-        var shown = map.Vars.Where(x => x.Kind is "Field" or "Semaphore" or "Lock" or "Failure" or "Local").ToList();
+        var shown = map.Vars.Where(x => x.Kind is "Field" or "Semaphore" or "Lock" or "Failure" or "Local" or "Channel").ToList();
         if (v.States.Count > 0)
         {
             var init = v.States[0];
@@ -54,11 +68,13 @@ public static class TracePrinter
             var notes = new List<string>();
             if (act is not null && act.PerCaller)
             {
-                var pcBefore = prev.Vars.GetValueOrDefault("pc")?.At(callerId)?.Str;
-                var pcAfter = st.Vars.GetValueOrDefault("pc")?.At(callerId)?.Str;
+                var pcBefore = prev.Vars.GetValueOrDefault(act.PcVar)?.At(callerId)?.Str;
+                var pcAfter = st.Vars.GetValueOrDefault(act.PcVar)?.At(callerId)?.Str;
                 if (pcAfter is not null)
                 {
-                    if (pcAfter == "idle") notes.Add(act.Kind == "Start" && pcBefore == "idle" ? "returns at once" : "returns");
+                    if (pcAfter == "idle") notes.Add("returns");
+                    else if (pcAfter == "done") notes.Add("this branch finishes");
+                    else if (pcAfter.StartsWith("thrown:")) notes.Add($"this branch throws {pcAfter[7..]}");
                     else
                     {
                         var lab = map.Labels.FirstOrDefault(l => l.Name == pcAfter);
@@ -98,6 +114,16 @@ public static class TracePrinter
                 if (b is not null && lab is not null && (a is null || !a.Equals(b) || act?.Kind != "Step"))
                     changes.Insert(0, $"reads {lab.Writes} and computes {Plain(b)} for `{x.CsName}`");
             }
+            // Task.WhenAll branches started or finished in this step.
+            foreach (var x in map.Vars.Where(x => x.Kind == "BranchPc" && x.Name != act?.PcVar))
+            {
+                var a = prev.Vars.GetValueOrDefault(x.Name)?.At(callerId)?.Str;
+                var b = st.Vars.GetValueOrDefault(x.Name)?.At(callerId)?.Str;
+                if (b is null || a == b || b == "idle") continue;
+                var lab = map.Labels.FirstOrDefault(l => l.Name == b);
+                changes.Add(b == "done" ? $"{x.CsName} finishes" : b.StartsWith("thrown:") ? $"{x.CsName} throws {b[7..]}"
+                    : lab is not null ? $"{x.CsName} waits at `{lab.Text}` (line {lab.Line})" : $"{x.CsName} at {b}");
+            }
             if (changes.Count > 0) notes.Add(string.Join(", ", changes));
             foreach (var n in notes) sb.AppendLine(new string(' ', 17) + n);
         }
@@ -133,7 +159,11 @@ public static class TracePrinter
             case "Resume":
             {
                 var d = act.Description;
-                if (argVals.Count > 0) d += $", gets {Plain(argVals[0])}";
+                var thrownAt = names.IndexOf("thrown");
+                var thrown = thrownAt >= 0 && thrownAt < argVals.Count ? argVals[thrownAt].Str : "none";
+                if (thrown != "none") return d.Replace(" resumes after ", " gets an exception from ") + $": {thrown}";
+                var result = argVals.Where((_, i) => i != thrownAt).FirstOrDefault();
+                if (result is not null) d += $", gets {Plain(result)}";
                 return d;
             }
             default:

@@ -1,0 +1,2 @@
+exit 150
+error: use Channel.CreateBounded<T>(capacity)

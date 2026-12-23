@@ -70,8 +70,8 @@ for dir in samples/*/; do
     golden="$dir/expected/$(basename "$(ls "$out"/*.tla)")"
     if [[ $ACCEPT -eq 1 || ! -f "$golden" ]]; then
       cp "$out"/*.tla "$golden"; echo "wrote $golden"
-    elif ! diff -u "$golden" "$out"/*.tla > "$out/diff.txt"; then
-      echo "FAIL  $name: emitted TLA+ differs from $golden (./check.sh --accept $name to take it)"; cat "$out/diff.txt"; failed=$((failed+1)); continue
+    elif ! diff -u "$golden" "$out"/*.tla > "$out/diff.log"; then
+      echo "FAIL  $name: emitted TLA+ differs from $golden (./check.sh --accept $name to take it)"; cat "$out/diff.log"; failed=$((failed+1)); continue
     fi
     emit_key="$SRC_HASH-$(hash_files "$dir")"   # the golden may have just been written
     stamp_set "$name.emit" "$emit_key"

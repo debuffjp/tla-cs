@@ -28,6 +28,9 @@ public sealed class Translator
     readonly Dictionary<ISymbol, StateVar> _fieldVars = new(SymbolEqualityComparer.Default);
     readonly HashSet<string> _globals = new();
     bool _usesFailure;
+    bool _blocking;
+    public bool UsesSequences { get; private set; }
+    readonly Dictionary<string, ITypeSymbol> _exceptionTypes = new();
     const string FailVar = "failedAt";
     const int MaxUnroll = 16;
 
@@ -69,6 +72,7 @@ public sealed class Translator
     SpecModel Build()
     {
         CollectFields();
+        CollectExceptionTypes();
         var methods = _l.ModelClass.Members.OfType<MethodDeclarationSyntax>().ToList();
         var actionMethods = methods.Where(IsAction).ToList();
         bool anyPerCaller = actionMethods.Any(m => IsPerCaller(Sym(m)));
@@ -87,6 +91,8 @@ public sealed class Translator
             _spec.Vars.Add(new StateVar { Name = FailVar, CsName = "failure", Type = TlaType.Str, Kind = VarKind.Failure, Init = Tla.Str("none"), Comment = "where a Debug.Assert or throw fired, or \"none\"" });
             _spec.Invariants.Insert(0, new NamedExpr("NoFailures", $"{FailVar} = {Tla.Str("none")}", "no Debug.Assert fails and nothing is thrown", 0));
         }
+        if (anyPerCaller && _blocking)
+            _spec.Invariants.Insert(_usesFailure ? 1 : 0, new NamedExpr("NoStuckCallers", "(\\E c \\in Callers : pc[c] # \"idle\") => ENABLED Next", "a caller in the middle of a call can always continue", 0));
         if (anyPerCaller)
             _spec.Vars.Add(new StateVar { Name = "pc", CsName = "pc", Type = TlaType.Str, Kind = VarKind.Pc, PerCaller = true, Init = "[c \\in Callers |-> \"idle\"]", Comment = "where each caller is: \"idle\" or the step it waits at" });
 
@@ -95,10 +101,52 @@ public sealed class Translator
                 _spec.Actions.Add(BuildAction(ctx, seg));
 
         CollectInvariants(methods);
+        _spec.UsesSequences = UsesSequences;
         return _spec;
     }
 
     IMethodSymbol Sym(MethodDeclarationSyntax m) => Sem.GetDeclaredSymbol(m)!;
+
+    /// <summary>Every exception type the model can throw, so a WhenAll join can pass any of them on.</summary>
+    void CollectExceptionTypes()
+    {
+        foreach (var n in _l.ModelClass.DescendantNodes())
+        {
+            ExpressionSyntax? thrown = n switch { ThrowStatementSyntax ts => ts.Expression, ThrowExpressionSyntax te => te.Expression, _ => null };
+            if (thrown is not null && Sem.GetTypeInfo(thrown).Type is { } tt) RegisterException(tt, thrown);
+        }
+        foreach (var m in _l.ModelClass.Members.OfType<MethodDeclarationSyntax>())
+            foreach (var t in ThrowsTypes(Sym(m))) RegisterException(t, m);
+    }
+
+    void RegisterException(ITypeSymbol t, SyntaxNode where)
+    {
+        if (_exceptionTypes.TryGetValue(t.Name, out var existing) && !SymbolEqualityComparer.Default.Equals(existing, t))
+            throw new TranslationException($"two exception types are both named {t.Name}; rename one", where);
+        _exceptionTypes[t.Name] = t;
+    }
+
+    static List<ITypeSymbol> ThrowsTypes(IMethodSymbol m)
+    {
+        var a = Attr(m, "ThrowsAttribute");
+        if (a is null) return new();
+        var vals = a.ConstructorArguments.Length == 1 && a.ConstructorArguments[0].Kind == TypedConstantKind.Array ? a.ConstructorArguments[0].Values : a.ConstructorArguments;
+        return vals.Select(v => v.Value).OfType<ITypeSymbol>().ToList();
+    }
+
+    static bool IsException(ITypeSymbol t)
+    {
+        for (var b = t; b is not null; b = b.BaseType) if (b.ToDisplayString() == "System.Exception") return true;
+        return false;
+    }
+
+    static bool DerivesFrom(ITypeSymbol t, ITypeSymbol baseType)
+    {
+        for (var b = t; b is not null; b = b.BaseType) if (SymbolEqualityComparer.Default.Equals(b, baseType)) return true;
+        return false;
+    }
+
+    static string DefaultOf(StateVar v) => v.Kind == VarKind.BranchPc ? "\"idle\"" : v.Type.Default;
 
     bool IsAction(MethodDeclarationSyntax m)
     {
@@ -134,6 +182,19 @@ public sealed class Translator
                         initial = ConstInt(oc.ArgumentList.Arguments[0].Expression);
                     else if (v.Initializer is null) throw new TranslationException("a SemaphoreSlim field needs an initializer such as new SemaphoreSlim(1)", v);
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = TlaType.Int, Kind = VarKind.Semaphore, Init = initial.ToString(), Comment = "SemaphoreSlim " + f.Name + ": free slots" });
+                    continue;
+                }
+                if (t is INamedTypeSymbol { Name: "Channel", TypeArguments.Length: 1 } ch && ch.ContainingNamespace.ToDisplayString() == "System.Threading.Channels")
+                {
+                    var elem = TypeOf(ch.TypeArguments[0], v);
+                    if (elem.Kind is TypeKind.Array) throw new TranslationException("a channel of arrays is not supported", v);
+                    if (v.Initializer?.Value is not InvocationExpressionSyntax ci || Sem.GetSymbolInfo(ci).Symbol is not IMethodSymbol cm)
+                        throw new TranslationException("a channel field needs an initializer such as Channel.CreateBounded<int>(2)", v);
+                    if (cm.Name == "CreateUnbounded") throw new TranslationException("use Channel.CreateBounded<T>(capacity): an unbounded channel gives the checker an endless state space", v);
+                    if (cm.Name != "CreateBounded" || ci.ArgumentList.Arguments.Count != 1 || Sem.GetConstantValue(ci.ArgumentList.Arguments[0].Expression).Value is not int cap)
+                        throw new TranslationException("create the channel with Channel.CreateBounded<T>(capacity) and a constant capacity; BoundedChannelOptions are not supported yet", v);
+                    UsesSequences = true;
+                    AddField(f, new StateVar { Name = name, CsName = f.Name, Type = new TlaType(TypeKind.Seq, Elem: elem, Length: cap), Kind = VarKind.Channel, Init = "<<>>", Comment = $"Channel {f.Name}: the queued items, at most {cap}" });
                     continue;
                 }
                 if (t.SpecialType == SpecialType.System_Object)
@@ -286,7 +347,9 @@ public sealed class Translator
         public MethodDeclarationSyntax? Decl { get; }
         public string Name { get; } = "";
         public bool PerCaller { get; }
-        public Dictionary<ISymbol, string> LocalNames { get; } = new(SymbolEqualityComparer.Default);
+        public Dictionary<string, string> LocalNames { get; } = new();
+        public Dictionary<string, ScopeInfo> Scopes { get; } = new() { [""] = new ScopeInfo("", "", null, null, false) };
+        public Dictionary<string, string> ScopeIds { get; } = new();
         public List<StateVar> StoredVars { get; } = new();
         public HashSet<string> StoredNames { get; } = new();
         public Dictionary<(SyntaxNode, string), LabelRec> Labels { get; } = new();
@@ -297,6 +360,8 @@ public sealed class Translator
         public List<ActionParam> StartParams { get; } = new();
         public Dictionary<SyntaxNode, string> Temps { get; } = new();
         public Dictionary<string, string> Writes { get; } = new();
+        /// <summary>WhenAll branch variable to the label where the caller waits for all branches.</summary>
+        public Dictionary<string, string> BranchJoins { get; } = new();
 
         MethodCtx() { }
         public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller)
@@ -306,6 +371,12 @@ public sealed class Translator
         public int Next(string tag) { Counters.TryGetValue(tag, out var n); Counters[tag] = ++n; return n; }
     }
 
+    /// <summary>An inlined call (or a Task.WhenAll branch) running inside the caller's steps.</summary>
+    sealed record ScopeInfo(string Id, string Label, IMethodSymbol? Callee, string? ResultVar, bool IsBranch)
+    {
+        public string? Parent { get; init; }
+    }
+
     sealed class LabelRec
     {
         public required string Name { get; init; }
@@ -313,11 +384,25 @@ public sealed class Translator
         public required int Line { get; init; }
         public required string Text { get; init; }
         public required string Tag { get; init; }
+        public SyntaxNode? Node { get; init; }
         public string? ResultVar { get; init; }
         public ActionParam? ResultParam { get; init; }
+        /// <summary>For a label inside a Task.WhenAll branch: the branch's position variable and the join label.</summary>
+        public string? BranchVar { get; init; }
+        public string? JoinLabel { get; init; }
+        /// <summary>For an await on a stub marked [Throws]: the exceptions it can throw.</summary>
+        public List<ITypeSymbol> ThrowTypes { get; init; } = new();
+        /// <summary>For a join label: the branch position variables, in argument order.</summary>
+        public List<string> JoinBranches { get; init; } = new();
+        public string Where { get; init; } = "";
     }
 
-    sealed record SegmentResult(string ActionName, ActionKind Kind, string? PcGuard, bool IsStart, List<ActionParam> Params, List<Ending> Endings, int Line, string Description);
+    sealed record SegmentResult(string ActionName, ActionKind Kind, string? PcGuard, bool IsStart, List<ActionParam> Params, List<Ending> Endings, int Line, string Description)
+    {
+        /// <summary>The variable that holds this segment's position: pc, or a WhenAll branch's variable.</summary>
+        public string PcVar { get; init; } = "pc";
+        public List<string> ExtraGuards { get; init; } = new();
+    }
 
     List<SegmentResult> TranslateMethod(MethodCtx ctx)
     {
@@ -337,7 +422,7 @@ public sealed class Translator
             var dom = ParamDomain(p, m);
             var pname = Tla.Ident(p.Name);
             prms.Add(new ActionParam(pname, dom));
-            var local = LocalName(ctx, p, m);
+            var local = LocalNameIn(ctx, "", p, m);
             start.Env[local] = pname;
         }
         start.Frames = ImmutableStack<Frame>.Empty.Push(new Frame(bodyItems, 0));
@@ -349,18 +434,46 @@ public sealed class Translator
         while (ctx.Pending.Count > 0)
         {
             var lab = ctx.Pending.Dequeue();
-            var p = new Path(isStart: false) { Frames = lab.Frames };
             var lp = new List<ActionParam> { new("c", "Callers") };
+            var starts = new List<Path>();
+            var p = new Path(isStart: false) { Frames = lab.Frames, Branch = lab.BranchVar };
             if (lab.ResultParam is not null)
             {
                 lp.Add(lab.ResultParam);
                 p.Env[lab.ResultVar!] = lab.ResultParam.Name;
             }
-            var ends = Run(ctx, p);
-            var kind = lab.Tag == "await" ? ActionKind.Resume : ActionKind.Step;
+            if (lab.Tag == "join")
+            {
+                starts.AddRange(JoinPaths(ctx, lab, p));
+            }
+            else if (lab.ThrowTypes.Count > 0)
+            {
+                // A stub marked [Throws]: the await either completes or throws one of its exceptions.
+                var thrown = new ActionParam("thrown", "{" + string.Join(", ", new[] { "none" }.Concat(lab.ThrowTypes.Select(t => t.Name)).Select(Tla.Str)) + "}");
+                lp.Add(thrown);
+                var ok = p.Clone(); AddCond(ok, "thrown = \"none\"");
+                starts.Add(ok);
+                foreach (var t in lab.ThrowTypes)
+                {
+                    var bad = p.Clone();
+                    AddCond(bad, $"thrown = {Tla.Str(t.Name)}");
+                    if (lab.ResultVar is not null) bad.Env.Remove(lab.ResultVar);
+                    Throw(bad, t, lab.Node!, $"{t.Name} from `{lab.Text}` at {_spec.SourceFile}:{lab.Line} was not caught");
+                    starts.Add(bad);
+                }
+            }
+            else starts.Add(p);
+            var ends = new List<Ending>();
+            foreach (var sp in starts) ends.AddRange(Run(ctx, sp));
+            var kind = lab.Tag is "await" or "join" ? ActionKind.Resume : ActionKind.Step;
             var actionName = lab.Tag == "await" ? lab.Name.Replace("_await", "_resume") : lab.Name;
-            var desc = lab.Tag == "await" ? $"{s.Name} resumes after `{lab.Text}`" : $"{s.Name} continues at {lab.Text}";
-            results.Add(new SegmentResult(actionName, kind, lab.Name, false, lp, ends, lab.Line, desc));
+            var who = lab.Where.Length > 0 ? lab.Where : s.Name;
+            var desc = lab.Tag is "await" or "join" ? $"{who} resumes after `{lab.Text}`" : $"{who} continues at {lab.Text}";
+            results.Add(new SegmentResult(actionName, kind, lab.Name, false, lp, ends, lab.Line, desc)
+            {
+                PcVar = lab.BranchVar ?? "pc",
+                ExtraGuards = lab.BranchVar is not null ? new() { $"pc[c] = {Tla.Str(lab.JoinLabel!)}" } : new(),
+            });
         }
         foreach (var lab in ctx.Labels.Values.OrderBy(l => l.Name))
             _spec.Labels.Add(new LabelInfo { Name = lab.Name, Method = s.Name, Line = lab.Line, Text = lab.Text, Writes = ctx.Writes.GetValueOrDefault(lab.Name) is { } w ? _spec.Vars.First(v => v.Name == w).CsName : null });
@@ -408,17 +521,22 @@ public sealed class Translator
     }
 
     /// <summary>The TLA+ name for a local or parameter, registering it as a per-caller variable when it must survive a step.</summary>
-    string LocalName(MethodCtx ctx, ISymbol sym, SyntaxNode where)
+    string LocalName(MethodCtx ctx, Path? p, ISymbol sym, SyntaxNode where) => LocalNameIn(ctx, p?.CurScope ?? "", sym, where);
+
+    string LocalNameIn(MethodCtx ctx, string scope, ISymbol sym, SyntaxNode where)
     {
-        if (ctx.LocalNames.TryGetValue(sym, out var n)) return n;
-        n = Tla.Ident(ctx.Name + "_" + sym.Name);
-        ctx.LocalNames[sym] = n;
+        var key = $"{sym.Name}#{sym.Locations.FirstOrDefault()?.SourceSpan.Start}@{scope}";
+        if (ctx.LocalNames.TryGetValue(key, out var n)) return n;
+        var label = ctx.Scopes.TryGetValue(scope, out var si) ? si.Label : "";
+        n = Tla.Ident(ctx.Name + "_" + (label.Length > 0 ? label + "_" : "") + sym.Name);
+        ctx.LocalNames[key] = n;
         if (ctx.PerCaller && (_storeAll || _storedSet.Contains(n)))
         {
             var t = sym switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => throw new InvalidOperationException() };
             var tt = TypeOf(t, where);
             if (tt.Kind == TypeKind.Array) throw new TranslationException("array locals are not supported; use a field", where);
-            StoreVar(ctx, new StateVar { Name = n, CsName = sym.Name, Type = tt, Kind = VarKind.Local, PerCaller = true, Method = ctx.Sym!.Name, Init = $"[c \\in Callers |-> {tt.Default}]", Comment = $"local {sym.Name} of {ctx.Sym!.Name}, per caller" });
+            var owner = si?.Callee is { } callee ? $"{callee.Name} (called from {ctx.Sym!.Name})" : ctx.Sym!.Name;
+            StoreVar(ctx, new StateVar { Name = n, CsName = sym.Name, Type = tt, Kind = VarKind.Local, PerCaller = true, Method = ctx.Sym!.Name, Init = $"[c \\in Callers |-> {tt.Default}]", Comment = $"local {sym.Name} of {owner}, per caller" });
         }
         return n;
     }
@@ -445,8 +563,20 @@ public sealed class Translator
     sealed record ReleaseItem(SyntaxNode Node, string Var, bool IsSemaphore) : Item(Node);
     sealed record ForCheckItem(ForStatementSyntax For) : Item(For);
     sealed record FinallyItem(BlockSyntax Block) : Item(Block);
+    /// <summary>Marks where a try block ends; a throw inside it lands on the matching catch clause.</summary>
+    sealed record CatchItem(TryStatementSyntax Try) : Item(Try);
+    /// <summary>Marks the end of a catch body; `throw;` rethrows its type.</summary>
+    sealed record EndCatchItem(SyntaxNode Node, ITypeSymbol Type) : Item(Node);
+    /// <summary>An exception that nothing caught: ends the call (or the WhenAll branch) after pending finally blocks.</summary>
+    sealed record ThrowEndItem(SyntaxNode Node, ITypeSymbol Type, string Message) : Item(Node);
+    /// <summary>Blocks until the bounded channel has room, then writes the value held in Tmp.</summary>
+    sealed record ChannelWriteItem(SyntaxNode Node, string Chan, string Tmp, string Text) : Item(Node);
+    /// <summary>Blocks until the channel has an item, then takes it into Target (or drops it).</summary>
+    sealed record ChannelReadItem(SyntaxNode Node, string Chan, string? Target, string Text) : Item(Node);
+    /// <summary>Runs a call's body in its own scope; a return inside it ends here.</summary>
+    sealed record ScopeEndItem(SyntaxNode Node, string Scope) : Item(Node);
 
-    sealed record Frame(IReadOnlyList<Item> Items, int Index);
+    sealed record Frame(IReadOnlyList<Item> Items, int Index, string Scope = "");
 
     sealed class Path
     {
@@ -457,16 +587,20 @@ public sealed class Translator
         public bool AtStart { get; set; } = true;
         public bool Touched { get; set; }
         public Dictionary<SyntaxNode, int> Loops { get; private set; } = new();
+        /// <summary>Inside a Task.WhenAll branch: the branch's position variable.</summary>
+        public string? Branch { get; set; }
         public Path(bool isStart) { IsStart = isStart; }
         public Path Clone() => new(IsStart)
         {
-            Conds = new(Conds), Env = new(Env), Frames = Frames, AtStart = AtStart, Touched = Touched, Loops = new(Loops),
+            Conds = new(Conds), Env = new(Env), Frames = Frames, AtStart = AtStart, Touched = Touched, Loops = new(Loops), Branch = Branch,
         };
-        public void Push(params Item[] items) => Frames = Frames.Push(new Frame(items, 0));
-        public void Push(IReadOnlyList<Item> items) => Frames = Frames.Push(new Frame(items, 0));
+        public string CurScope => Frames.IsEmpty ? "" : Frames.Peek().Scope;
+        public void Push(params Item[] items) => Frames = Frames.Push(new Frame(items, 0, CurScope));
+        public void Push(IReadOnlyList<Item> items) => Frames = Frames.Push(new Frame(items, 0, CurScope));
+        public void PushScoped(IReadOnlyList<Item> items, string scope) => Frames = Frames.Push(new Frame(items, 0, scope));
     }
 
-    sealed record Ending(Path Path, string NextPc);
+    sealed record Ending(Path Path, string NextPc, string? Thrown = null);
 
     static Item? NextItem(Path p)
     {
@@ -538,21 +672,33 @@ public sealed class Translator
 
     /// <summary>Ends the current step: the caller will next run the given continuation from a new label.</summary>
     void EndAt(MethodCtx ctx, Path p, SyntaxNode node, string tag, ImmutableStack<Frame> frames, string text, List<Ending> done,
-        string? resultVar = null, ActionParam? resultParam = null, int line = 0)
+        string? resultVar = null, ActionParam? resultParam = null, int line = 0, List<ITypeSymbol>? throwTypes = null)
+    {
+        var lab = GetLabel(ctx, p, node, tag, tag, frames, text, line, resultVar, resultParam, throwTypes);
+        done.Add(new Ending(p, lab.Name));
+    }
+
+    LabelRec GetLabel(MethodCtx ctx, Path p, SyntaxNode node, string tag, string key, ImmutableStack<Frame> frames, string text, int line = 0,
+        string? resultVar = null, ActionParam? resultParam = null, List<ITypeSymbol>? throwTypes = null, List<string>? joinBranches = null)
     {
         if (!ctx.PerCaller) throw new TranslationException($"{ctx.Sym!.Name} runs as one atomic step, so it cannot wait here; make it async", node);
-        if (!ctx.Labels.TryGetValue((node, tag), out var lab))
+        var scope = p.CurScope;
+        if (!ctx.Labels.TryGetValue((node, key + "@" + scope), out var lab))
         {
+            var si = ctx.Scopes.GetValueOrDefault(scope);
             lab = new LabelRec
             {
                 Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}",
-                Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag,
+                Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag, Node = node,
                 ResultVar = resultVar, ResultParam = resultParam,
+                BranchVar = p.Branch, JoinLabel = p.Branch is null ? null : ctx.BranchJoins[p.Branch],
+                ThrowTypes = throwTypes ?? new(), JoinBranches = joinBranches ?? new(),
+                Where = si?.Callee is null ? "" : si.Label.StartsWith("b") && si.IsBranch ? $"{si.Callee.Name} (branch {si.Label[1..].Split('_')[0]} of Task.WhenAll in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
             };
-            ctx.Labels[(node, tag)] = lab;
+            ctx.Labels[(node, key + "@" + scope)] = lab;
             ctx.Pending.Enqueue(lab);
         }
-        done.Add(new Ending(p, lab.Name));
+        return lab;
     }
 
     void Exec(MethodCtx ctx, Path p, Item item, List<Path> outs, List<Ending> done)
@@ -563,7 +709,7 @@ public sealed class Translator
             case AcquireItem acq:
                 if (!wasStart)
                 {
-                    EndAt(ctx, p, acq.Node, acq.IsSemaphore ? "wait" : "lock", p.Frames.Push(new Frame(new Item[] { acq }, 0)), acq.Text, done);
+                    EndAt(ctx, p, acq.Node, acq.IsSemaphore ? "wait" : "lock", p.Frames.Push(new Frame(new Item[] { acq }, 0, p.CurScope)), acq.Text, done);
                     return;
                 }
                 var cur = Read(ctx, p, acq.Var);
@@ -585,7 +731,7 @@ public sealed class Translator
                 return;
             case ExprItem ei:
                 p.Touched = false;
-                if (ExprStatement(ctx, p, ei.Expr, ei.Expr, done)) return;
+                if (ExprStatement(ctx, p, ei.Expr, ei.Expr, outs, done)) return;
                 p.AtStart = false;
                 AfterSimple(ctx, p, ei.Expr, outs, done);
                 return;
@@ -593,6 +739,36 @@ public sealed class Translator
                 p.Push(fin.Block.Statements.Select(x => (Item)new StmtItem(x)).ToList());
                 outs.Add(p);
                 return;
+            case CatchItem or EndCatchItem or ScopeEndItem:
+                outs.Add(p);
+                return;
+            case ThrowEndItem te:
+                if (p.Branch is not null) { done.Add(new Ending(p, "idle", te.Type.Name)); return; }
+                Fail(p, te.Node, Tla.Str(te.Message));
+                done.Add(new Ending(p, "idle"));
+                return;
+            case ChannelWriteItem cw:
+            {
+                if (!wasStart) { EndAt(ctx, p, cw.Node, "wait", p.Frames.Push(new Frame(new Item[] { cw }, 0, p.CurScope)), cw.Text, done); return; }
+                var q = Read(ctx, p, cw.Chan);
+                var cap = _spec.Vars.First(v => v.Name == cw.Chan).Type.Length;
+                AddCond(p, $"Len({q}) < {cap}");
+                p.Env[cw.Chan] = $"Append({q}, {Read(ctx, p, cw.Tmp)})";
+                p.AtStart = false;
+                outs.Add(p);
+                return;
+            }
+            case ChannelReadItem cr:
+            {
+                if (!wasStart) { EndAt(ctx, p, cr.Node, "wait", p.Frames.Push(new Frame(new Item[] { cr }, 0, p.CurScope)), cr.Text, done); return; }
+                var q = Read(ctx, p, cr.Chan);
+                AddCond(p, $"{q} # <<>>");
+                if (cr.Target is not null) p.Env[cr.Target] = $"Head({q})";
+                p.Env[cr.Chan] = $"Tail({q})";
+                p.AtStart = false;
+                outs.Add(p);
+                return;
+            }
             case ForCheckItem fc:
                 Loop(ctx, p, fc.For, fc.For.Condition, () => new Item[] { new StmtItem(fc.For.Statement) }
                     .Concat(fc.For.Incrementors.Select(i => (Item)new ExprItem(i))).Append(fc).ToArray(), outs, done);
@@ -629,7 +805,7 @@ public sealed class Translator
                 outs.Add(p);
                 return;
             case ExpressionStatementSyntax es:
-                if (ExprStatement(ctx, p, es.Expression, s, done)) return;
+                if (ExprStatement(ctx, p, es.Expression, s, outs, done)) return;
                 p.AtStart = false;
                 AfterSimple(ctx, p, s, outs, done);
                 return;
@@ -637,12 +813,23 @@ public sealed class Translator
                 foreach (var v in ld.Declaration.Variables)
                 {
                     var sym = Sem.GetDeclaredSymbol(v)!;
-                    var name = LocalName(ctx, sym, v);
                     var init = v.Initializer?.Value;
+                    if (init is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "WhenAll" } } })
+                        throw new TranslationException("the results of Task.WhenAll cannot be used yet; have each branch write its result to a field", init);
+                    var name = LocalName(ctx, p, sym, v);
                     if (init is AwaitExpressionSyntax aw)
                     {
                         if (ld.Declaration.Variables.Count > 1) throw new TranslationException("declare an awaited local on its own line", ld);
-                        Await(ctx, p, aw, name, ((ILocalSymbol)sym).Type, done);
+                        Await(ctx, p, aw, name, ((ILocalSymbol)sym).Type, outs, done);
+                        return;
+                    }
+                    if (init is InvocationExpressionSyntax linv && InlineTarget(linv) is { } lcallee && SingleExpressionOf(lcallee) is null)
+                    {
+                        if (ld.Declaration.Variables.Count > 1) throw new TranslationException("declare this local on its own line", ld);
+                        if (lcallee.IsAsync) throw new TranslationException($"await {lcallee.Name}", linv);
+                        p.Env[name] = TypeOf(((ILocalSymbol)sym).Type, v).Default;
+                        Inline(ctx, p, linv, lcallee, name, awaited: false);
+                        outs.Add(p);
                         return;
                     }
                     p.Env[name] = init is null ? TypeOf(((ILocalSymbol)sym).Type, v).Default : Expr(p, init, ctx);
@@ -650,6 +837,17 @@ public sealed class Translator
                 p.AtStart = false;
                 AfterSimple(ctx, p, s, outs, done);
                 return;
+            case IfStatementSyntax ifs when ChannelTryCondition(ifs.Condition, out var tryInv, out var negated):
+            {
+                var tried = ChannelTry(ctx, p, tryInv!)!.Value;
+                var (thenP, elseP) = negated ? (tried.Fail, tried.Ok) : (tried.Ok, tried.Fail);
+                thenP.AtStart = false; elseP.AtStart = false;
+                thenP.Push(new StmtItem(ifs.Statement));
+                Branch(ctx, thenP, ifs, "then", true, outs, done);
+                if (ifs.Else is not null) elseP.Push(new StmtItem(ifs.Else.Statement));
+                Branch(ctx, elseP, ifs, "else", true, outs, done);
+                return;
+            }
             case IfStatementSyntax ifs:
             {
                 var cond = Expr(p, ifs.Condition, ctx);
@@ -670,19 +868,33 @@ public sealed class Translator
                 }
                 return;
             }
-            case ReturnStatementSyntax:
-                Unwind(p, outs, done);
+            case ReturnStatementSyntax rs:
+                Return(ctx, p, rs, outs, done);
                 return;
             case ThrowStatementSyntax th:
-                Fail(p, th, Tla.Str($"throw at {_spec.SourceFile}:{Line(th)}"));
-                Unwind(p, outs, done);
-                return;
-            case TryStatementSyntax ts:
-                if (ts.Catches.Count > 0) throw new TranslationException("try/catch is not supported yet; try/finally is", ts);
-                if (ts.Finally is null) { p.Push(new StmtItem(ts.Block)); outs.Add(p); return; }
-                p.Push(new StmtItem(ts.Block), new FinallyItem(ts.Finally.Block));
+            {
+                ITypeSymbol type;
+                if (th.Expression is null)
+                {
+                    type = p.Frames.SelectMany(f => f.Items.Skip(f.Index)).OfType<EndCatchItem>().FirstOrDefault()?.Type
+                        ?? throw new TranslationException("throw; is supported only inside a catch block", th);
+                }
+                else type = Sem.GetTypeInfo(th.Expression).Type ?? throw new TranslationException("cannot tell what this throws", th);
+                Throw(p, type, th, $"{type.Name} thrown at {_spec.SourceFile}:{Line(th)} was not caught");
                 outs.Add(p);
                 return;
+            }
+            case TryStatementSyntax ts:
+            {
+                var filter = ts.Catches.FirstOrDefault(c => c.Filter is not null);
+                if (filter is not null) throw new TranslationException("exception filters (catch ... when) are not supported yet", filter.Filter);
+                var items = new List<Item> { new StmtItem(ts.Block) };
+                if (ts.Catches.Count > 0) items.Add(new CatchItem(ts));
+                if (ts.Finally is not null) items.Add(new FinallyItem(ts.Finally.Block));
+                p.Push(items);
+                outs.Add(p);
+                return;
+            }
             case WhileStatementSyntax ws:
                 Loop(ctx, p, ws, ws.Condition, () => new Item[] { new StmtItem(ws.Statement), new StmtItem(ws) }, outs, done);
                 return;
@@ -694,7 +906,7 @@ public sealed class Translator
                     foreach (var v in fs.Declaration.Variables)
                     {
                         var sym = Sem.GetDeclaredSymbol(v)!;
-                        var name = LocalName(ctx, sym, v);
+                        var name = LocalName(ctx, p, sym, v);
                         p.Env[name] = v.Initializer is null ? "0" : Expr(p, v.Initializer.Value, ctx);
                     }
                 }
@@ -732,12 +944,7 @@ public sealed class Translator
 
     void EndAtKeyed(MethodCtx ctx, Path p, SyntaxNode node, string tag, string key, ImmutableStack<Frame> frames, string text, List<Ending> done, int line = 0)
     {
-        if (!ctx.Labels.TryGetValue((node, tag + ":" + key), out var lab))
-        {
-            lab = new LabelRec { Name = $"{ctx.Name}_{tag}{ctx.Next(tag)}", Frames = frames, Line = line > 0 ? line : Line(node), Text = text, Tag = tag };
-            ctx.Labels[(node, tag + ":" + key)] = lab;
-            ctx.Pending.Enqueue(lab);
-        }
+        var lab = GetLabel(ctx, p, node, tag, tag + ":" + key, frames, text, line);
         done.Add(new Ending(p, lab.Name));
     }
 
@@ -784,35 +991,112 @@ public sealed class Translator
         p.Env[rel.Var] = rel.IsSemaphore ? $"{Tla.Paren(cur)} + 1" : "0";
     }
 
-    /// <summary>On return or throw: run the pending finally blocks and lock releases, innermost first, then end the call.</summary>
-    static void Unwind(Path p, List<Path> outs, List<Ending> done)
+    /// <summary>
+    /// A return: in the method itself it ends the call; in an inlined call or a WhenAll branch it ends that scope,
+    /// storing the value for the caller. Pending finally blocks and lock releases run first, innermost first.
+    /// </summary>
+    void Return(MethodCtx ctx, Path p, ReturnStatementSyntax rs, List<Path> outs, List<Ending> done)
     {
-        var pending = new List<Item>();
-        foreach (var f in p.Frames)
-            for (int i = f.Index; i < f.Items.Count; i++)
-                if (f.Items[i] is FinallyItem or ReleaseItem) pending.Add(f.Items[i]);
-        if (pending.Count == 0) { done.Add(new Ending(p, "idle")); return; }
-        p.Frames = ImmutableStack<Frame>.Empty.Push(new Frame(pending, 0));
+        var scope = p.CurScope;
+        if (scope == "")
+        {
+            var all = PendingCleanup(p.Frames, _ => true);
+            if (all.Count == 0) { done.Add(new Ending(p, "idle")); return; }
+            p.Frames = PushCleanup(ImmutableStack<Frame>.Empty, all);
+            outs.Add(p);
+            return;
+        }
+        var si = ctx.Scopes[scope];
+        if (rs.Expression is AwaitExpressionSyntax)
+            throw new TranslationException("return await inside a called method is not supported yet; await into a local, then return the local", rs);
+        if (rs.Expression is not null && si.ResultVar is not null) p.Env[si.ResultVar] = Expr(p, rs.Expression, ctx);
+        bool Inside(Frame f) => f.Scope == scope || f.Scope.StartsWith(scope + "/");
+        var pending = PendingCleanup(p.Frames, Inside);
+        var rest = p.Frames;
+        while (!rest.IsEmpty && Inside(rest.Peek())) rest = rest.Pop();
+        p.Frames = PushCleanup(rest, pending);
         outs.Add(p);
+    }
+
+    /// <summary>Finally blocks and lock releases still to run in the given frames, innermost first, with their scopes.</summary>
+    static List<(Item Item, string Scope)> PendingCleanup(ImmutableStack<Frame> frames, Func<Frame, bool> which)
+    {
+        var pending = new List<(Item, string)>();
+        foreach (var f in frames)
+        {
+            if (!which(f)) break;
+            for (int i = f.Index; i < f.Items.Count; i++)
+                if (f.Items[i] is FinallyItem or ReleaseItem) pending.Add((f.Items[i], f.Scope));
+        }
+        return pending;
+    }
+
+    static ImmutableStack<Frame> PushCleanup(ImmutableStack<Frame> under, List<(Item Item, string Scope)> pending)
+    {
+        for (int i = pending.Count - 1; i >= 0; i--) under = under.Push(new Frame(new[] { pending[i].Item }, 0, pending[i].Scope));
+        return under;
+    }
+
+    /// <summary>
+    /// Throws: finds the nearest enclosing try whose catch clause matches, running finally blocks and lock releases on the way.
+    /// Nothing caught: the call ends as a failure, or the WhenAll branch ends as thrown.
+    /// </summary>
+    void Throw(Path p, ITypeSymbol type, SyntaxNode node, string message)
+    {
+        var frames = p.Frames.ToList();
+        var pending = new List<(Item, string)>();
+        for (int fi = 0; fi < frames.Count; fi++)
+        {
+            var f = frames[fi];
+            for (int j = f.Index; j < f.Items.Count; j++)
+            {
+                var it = f.Items[j];
+                if (it is CatchItem ci)
+                {
+                    var clause = ci.Try.Catches.FirstOrDefault(cl => cl.Declaration is null ||
+                        (Sem.GetTypeInfo(cl.Declaration.Type).Type is { } ct && DerivesFrom(type, ct)));
+                    if (clause is not null)
+                    {
+                        var stack = ImmutableStack<Frame>.Empty;
+                        for (int k = frames.Count - 1; k > fi; k--) stack = stack.Push(frames[k]);
+                        stack = stack.Push(f with { Index = j + 1 });
+                        var body = clause.Block.Statements.Select(x => (Item)new StmtItem(x)).Append(new EndCatchItem(clause, type)).ToList();
+                        stack = stack.Push(new Frame(body, 0, f.Scope));
+                        p.Frames = PushCleanup(stack, pending);
+                        return;
+                    }
+                }
+                if (it is FinallyItem or ReleaseItem) pending.Add((it, f.Scope));
+            }
+        }
+        var end = ImmutableStack<Frame>.Empty.Push(new Frame(new Item[] { new ThrowEndItem(node, type, message) }, 0, ""));
+        p.Frames = PushCleanup(end, pending);
     }
 
     // ================================================================================ expression statements
 
     /// <summary>Runs an expression statement. Returns true when it ended the step itself (an await or a split write).</summary>
-    bool ExprStatement(MethodCtx ctx, Path p, ExpressionSyntax e, SyntaxNode stmt, List<Ending> done)
+    bool ExprStatement(MethodCtx ctx, Path p, ExpressionSyntax e, SyntaxNode stmt, List<Path> outs, List<Ending> done)
     {
         switch (e)
         {
             case AwaitExpressionSyntax aw:
-                Await(ctx, p, aw, null, null, done);
+                Await(ctx, p, aw, null, null, outs, done);
                 return true;
             case AssignmentExpressionSyntax asg:
             {
                 if (asg.Right is AwaitExpressionSyntax raw)
                 {
                     if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression)) throw new TranslationException("use a plain = with an awaited value", asg);
-                    var (tv, ttype) = AwaitTarget(ctx, asg.Left);
-                    Await(ctx, p, raw, tv, ttype, done);
+                    var (tv, ttype) = AwaitTarget(ctx, p, asg.Left);
+                    Await(ctx, p, raw, tv, ttype, outs, done);
+                    return true;
+                }
+                if (asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && asg.Right is InvocationExpressionSyntax rinv && InlineTarget(rinv) is { } rcallee)
+                {
+                    var (tv, _) = AwaitTarget(ctx, p, asg.Left);
+                    Inline(ctx, p, rinv, rcallee, tv, awaited: false);
+                    outs.Add(p);
                     return true;
                 }
                 string? op = asg.Kind() switch
@@ -834,16 +1118,30 @@ public sealed class Translator
             case PrefixUnaryExpressionSyntax pr when pr.IsKind(SyntaxKind.PreIncrementExpression) || pr.IsKind(SyntaxKind.PreDecrementExpression):
                 return Assign(ctx, p, pr.Operand, pr.IsKind(SyntaxKind.PreIncrementExpression) ? "+" : "-", null, stmt, done);
             case InvocationExpressionSyntax inv:
+                if (ChannelTry(ctx, p, inv) is { } tried)
+                {
+                    tried.Ok.AtStart = false; tried.Fail.AtStart = false;
+                    AfterSimple(ctx, tried.Ok, stmt, outs, done);
+                    AfterSimple(ctx, tried.Fail, stmt, outs, done);
+                    return true;
+                }
+                if (InlineTarget(inv) is { } callee && !HasAttr(callee, "StubAttribute"))
+                {
+                    if (callee.IsAsync) throw new TranslationException($"call {callee.Name} with await: a call that is not awaited would run on as a separate task, which is not supported", inv);
+                    Inline(ctx, p, inv, callee, null, awaited: false);
+                    outs.Add(p);
+                    return true;
+                }
                 return CallStatement(ctx, p, inv, done);
             default:
                 throw new TranslationException($"this kind of statement is not supported in a model: {e.Kind()}", e);
         }
     }
 
-    (string Var, ITypeSymbol Type) AwaitTarget(MethodCtx ctx, ExpressionSyntax left)
+    (string Var, ITypeSymbol Type) AwaitTarget(MethodCtx ctx, Path p, ExpressionSyntax left)
     {
         var sym = Sem.GetSymbolInfo(left).Symbol;
-        if (sym is ILocalSymbol l) return (LocalName(ctx, l, left), l.Type);
+        if (sym is ILocalSymbol l) return (LocalName(ctx, p, l, left), l.Type);
         if (sym is IFieldSymbol f && _fieldVars.TryGetValue(f, out var fv) && fv.Kind == VarKind.Field) return (fv.Name, f.Type);
         throw new TranslationException("an awaited value can go into a local or a model field", left);
     }
@@ -865,7 +1163,7 @@ public sealed class Translator
             if (fv.Kind != VarKind.Field) throw new TranslationException($"{f.Name} cannot be assigned here", target);
             varName = fv.Name; isField = true;
         }
-        else if (sym is ILocalSymbol or IParameterSymbol) varName = LocalName(ctx, sym, target);
+        else if (sym is ILocalSymbol or IParameterSymbol) varName = LocalName(ctx, p, sym, target);
         else throw new TranslationException("can only assign to model fields, locals and array elements", target);
         if (index is not null && !isField) throw new TranslationException("array locals are not supported", target);
 
@@ -894,7 +1192,7 @@ public sealed class Translator
             });
             p.AtStart = false;
             EndAt(ctx, p, stmt, "write", p.Frames.Push(new Frame(new Item[] { write }, 0)), $"the write in `{stmt.ToString().Trim()}`", done);
-            ctx.Writes[ctx.Labels[(stmt, "write")].Name] = varName;
+            ctx.Writes[ctx.Labels[(stmt, "write@" + p.CurScope)].Name] = varName;
             return true;
         }
         var cur = Read(ctx, p, varName);
@@ -904,12 +1202,13 @@ public sealed class Translator
 
     static string PlusOne(string index) => int.TryParse(index, out var i) ? (i + 1).ToString() : $"{Tla.Paren(index)} + 1";
 
-    void Await(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, string? targetVar, ITypeSymbol? targetType, List<Ending> done)
+    void Await(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, string? targetVar, ITypeSymbol? targetType, List<Path> outs, List<Ending> done)
     {
         var e = aw.Expression;
         // Unwrap .ConfigureAwait(...)
         if (e is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "ConfigureAwait" } cam }) e = cam.Expression;
         var text = "await " + e.ToString();
+        if (text.Length > 70) text = text[..67] + "...";
         p.AtStart = false;
         if (e is InvocationExpressionSyntax inv && Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol ms)
         {
@@ -919,10 +1218,59 @@ public sealed class Translator
                 EndAt(ctx, p, aw, "await", p.Frames, text, done);
                 return;
             }
+            if (ms.ContainingType?.Name == "Task" && ms.Name == "WhenAll")
+            {
+                if (targetVar is not null) throw new TranslationException("the results of Task.WhenAll cannot be used yet; have each branch write its result to a field", aw);
+                WhenAll(ctx, p, aw, inv, text, outs, done);
+                return;
+            }
+            if (ms.ContainingType?.Name == "Task" && ms.Name is "WhenAny" or "Run")
+                throw new TranslationException($"Task.{ms.Name} is not supported yet; Task.WhenAll is", aw);
             if (ms.Name == "WaitAsync" && inv.Expression is MemberAccessExpressionSyntax wma && FieldVarOf(wma.Expression) is { Kind: VarKind.Semaphore } sem)
             {
+                // A free slot is taken at once and the method carries on; otherwise it waits until a slot is released.
+                _blocking = true;
+                var cur = Read(ctx, p, sem.Name);
+                var free = p.Clone();
+                AddCond(free, $"{Tla.Paren(cur)} > 0");
+                free.Env[sem.Name] = $"{Tla.Paren(cur)} - 1";
+                free.Touched = true;
+                AfterSimple(ctx, free, aw, outs, done);
+                AddCond(p, $"{Tla.Paren(cur)} = 0");
                 var acquire = new AcquireItem(aw, sem.Name, true, $"`{text}`");
-                EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { acquire }, 0)), text, done);
+                EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { acquire }, 0, p.CurScope)), text, done);
+                return;
+            }
+            if (ms.Name is "WriteAsync" or "ReadAsync" && inv.Expression is MemberAccessExpressionSyntax cma && ChannelOf(cma.Expression, ms.Name == "WriteAsync" ? "Writer" : "Reader") is { } chan)
+            {
+                _blocking = true;
+                var q = Read(ctx, p, chan.Name);
+                var ready = p.Clone();
+                ready.Touched = true;
+                if (ms.Name == "WriteAsync")
+                {
+                    if (targetVar is not null) throw new TranslationException("WriteAsync has no result", aw);
+                    var value = Expr(p, inv.ArgumentList.Arguments[0].Expression, ctx);
+                    AddCond(ready, $"Len({q}) < {chan.Type.Length}");
+                    ready.Env[chan.Name] = $"Append({q}, {value})";
+                    AfterSimple(ctx, ready, aw, outs, done);
+                    AddCond(p, $"Len({q}) = {chan.Type.Length}");
+                    if (!ctx.Temps.TryGetValue(aw, out var tmp))
+                        ctx.Temps[aw] = tmp = TempVar(ctx, chan.Type.Elem!, $"the value {e} waits to write");
+                    p.Env[tmp] = value;
+                    var write = new ChannelWriteItem(aw, chan.Name, tmp, $"`{text}`");
+                    EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { write }, 0, p.CurScope)), text, done);
+                }
+                else
+                {
+                    AddCond(ready, $"{q} # <<>>");
+                    if (targetVar is not null) ready.Env[targetVar] = $"Head({q})";
+                    ready.Env[chan.Name] = $"Tail({q})";
+                    AfterSimple(ctx, ready, aw, outs, done);
+                    AddCond(p, $"{q} = <<>>");
+                    var read = new ChannelReadItem(aw, chan.Name, targetVar, $"`{text}`");
+                    EndAt(ctx, p, aw, "await", p.Frames.Push(new Frame(new Item[] { read }, 0, p.CurScope)), text, done);
+                }
                 return;
             }
             if (SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type) && HasAttr(ms, "StubAttribute"))
@@ -935,22 +1283,226 @@ public sealed class Translator
                     var dom = DomainFromAttrs(ms, resultType, aw)
                         ?? throw new TranslationException($"stub {ms.Name} needs [Values(...)] or [Range(min, max)] for the results it can return", ms.Locations.FirstOrDefault());
                     // Name the result after what it is stored in; avoid clashing with a variable of the module.
-                    var baseName = _spec.Vars.Any(v => v.Name == targetVar) ? targetVar + "Result" : targetVar.Substring(ctx.Name.Length + 1);
-                    if (_spec.Vars.Any(v => v.Name == baseName) || _globals.Contains(baseName)) baseName += "Result";
-                    rp = new ActionParam(Tla.Ident(baseName), dom);
+                    var local = _spec.Vars.Any(v => v.Name == targetVar) ? targetVar + "Result" : targetVar[(targetVar.LastIndexOf('_') + 1)..];
+                    if (_spec.Vars.Any(v => v.Name == local) || _globals.Contains(local) || local == "thrown") local += "Result";
+                    rp = new ActionParam(Tla.Ident(local), dom);
                 }
-                EndAt(ctx, p, aw, "await", p.Frames, text, done, targetVar, rp);
+                EndAt(ctx, p, aw, "await", p.Frames, text, done, targetVar, rp, throwTypes: ThrowsTypes(ms));
                 return;
             }
             if (SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type))
-                throw new TranslationException($"awaiting another model method ({ms.Name}) is not supported yet; mark outside calls [Stub] or inline the code", aw);
+            {
+                // Awaiting a model method: its body runs inside this call until it finishes, pausing at its own awaits.
+                Inline(ctx, p, inv, ms, targetVar, awaited: true);
+                outs.Add(p);
+                return;
+            }
         }
         if (e is MemberAccessExpressionSyntax { Name.Identifier.Text: "CompletedTask" })
         {
             EndAt(ctx, p, aw, "await", p.Frames, text, done);
             return;
         }
-        throw new TranslationException("only awaits on [Stub] methods, Task.Yield, Task.Delay and SemaphoreSlim.WaitAsync are supported", aw);
+        throw new TranslationException("only awaits on [Stub] methods, model methods, Task.WhenAll, Task.Yield, Task.Delay, SemaphoreSlim.WaitAsync and channel ReadAsync/WriteAsync are supported", aw);
+    }
+
+    /// <summary>The model method an invocation calls, if it is one (not a stub).</summary>
+    IMethodSymbol? InlineTarget(InvocationExpressionSyntax inv) =>
+        Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol ms && SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type) && !HasAttr(ms, "StubAttribute") ? ms : null;
+
+    static ExpressionSyntax? SingleExpressionOf(IMethodSymbol ms) =>
+        ms.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax d ? SingleExpression(d) : null;
+
+    /// <summary>The scope for a call site; one per site, parent scope and WhenAll branch.</summary>
+    string ScopeFor(MethodCtx ctx, SyntaxNode site, string parent, IMethodSymbol callee, string? resultVar, int branch)
+    {
+        var key = $"{site.SpanStart}:{branch}@{parent}";
+        if (ctx.ScopeIds.TryGetValue(key, out var id)) return id;
+        var label = branch > 0 ? $"b{branch}_{callee.Name}{ctx.Next("scope")}" : $"{callee.Name}{ctx.Next("scope")}";
+        id = (parent.Length > 0 ? parent + "/" : "") + label;
+        ctx.ScopeIds[key] = id;
+        ctx.Scopes[id] = new ScopeInfo(id, label, callee, resultVar, branch > 0) { Parent = parent };
+        return id;
+    }
+
+    /// <summary>Runs a model method's body as part of the current call, in its own scope.</summary>
+    void Inline(MethodCtx ctx, Path p, InvocationExpressionSyntax inv, IMethodSymbol callee, string? resultVar, bool awaited, int branch = 0)
+    {
+        if (SymbolEqualityComparer.Default.Equals(callee, ctx.Sym))
+            throw new TranslationException($"{callee.Name} calls itself; recursive calls are not supported", inv);
+        for (var sc = p.CurScope; sc.Length > 0; sc = ctx.Scopes[sc].Parent ?? "")
+            if (SymbolEqualityComparer.Default.Equals(ctx.Scopes[sc].Callee, callee))
+                throw new TranslationException($"{callee.Name} ends up calling itself; recursive calls are not supported", inv);
+        var decl = callee.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as MethodDeclarationSyntax
+            ?? throw new TranslationException($"cannot find the body of {callee.Name}", inv);
+        IReadOnlyList<Item> body;
+        if (decl.Body is not null) body = decl.Body.Statements.Select(x => (Item)new StmtItem(x)).ToList();
+        else if (callee.IsAsync) throw new TranslationException($"give {callee.Name} a block body so it can be awaited", decl);
+        else body = new List<Item> { new ExprItem(decl.ExpressionBody!.Expression) };
+        var args = inv.ArgumentList.Arguments;
+        if (args.Any(a => !a.RefKindKeyword.IsKind(SyntaxKind.None))) throw new TranslationException("ref and out arguments to model methods are not supported", inv);
+        // Arguments are evaluated in the caller's scope, before the callee runs.
+        var values = new List<string>();
+        for (int i = 0; i < callee.Parameters.Length; i++)
+        {
+            if (i < args.Count) values.Add(Expr(p, args[i].Expression, ctx));
+            else if (callee.Parameters[i].HasExplicitDefaultValue) values.Add(ConstantValue(callee.Parameters[i].ExplicitDefaultValue));
+            else throw new TranslationException($"pass every argument to {callee.Name}", inv);
+        }
+        var scope = ScopeFor(ctx, inv, p.CurScope, callee, resultVar, branch);
+        for (int i = 0; i < callee.Parameters.Length; i++)
+            p.Env[LocalNameIn(ctx, scope, callee.Parameters[i], inv)] = values[i];
+        p.PushScoped(body.Append(new ScopeEndItem(inv, scope)).ToList(), scope);
+    }
+
+    static string ConstantValue(object? v) => v switch
+    {
+        bool b => b ? "TRUE" : "FALSE",
+        null => "0",
+        _ => Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "0",
+    };
+
+    /// <summary>
+    /// await Task.WhenAll(A(), B()): each branch runs until its first real await, in argument order, inside this step.
+    /// The caller then waits at a join label; each branch carries on in its own steps, and the caller resumes once all
+    /// are done, rethrowing the first branch's exception (in argument order) if any branch threw.
+    /// </summary>
+    void WhenAll(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, InvocationExpressionSyntax inv, string text, List<Path> outs, List<Ending> done)
+    {
+        if (p.Branch is not null) throw new TranslationException("Task.WhenAll inside a Task.WhenAll branch is not supported yet", aw);
+        var args = inv.ArgumentList.Arguments;
+        var callees = new List<(InvocationExpressionSyntax Call, IMethodSymbol Callee)>();
+        foreach (var a in args)
+        {
+            if (a.Expression is InvocationExpressionSyntax ai && InlineTarget(ai) is { IsAsync: true } cm) callees.Add((ai, cm));
+            else throw new TranslationException("each argument of Task.WhenAll must be a call to an async model method, such as Task.WhenAll(SaveAsync(1), SaveAsync(2)); lists of tasks and stubs are not supported yet", a);
+        }
+        if (callees.Count < 2) throw new TranslationException("Task.WhenAll needs at least two calls", inv);
+        _blocking = true;
+        var siteKey = $"all:{aw.SpanStart}@{p.CurScope}";
+        if (!ctx.ScopeIds.TryGetValue(siteKey, out var allId)) ctx.ScopeIds[siteKey] = allId = $"all{ctx.Next("all")}";
+        var vars = new List<string>();
+        for (int i = 0; i < callees.Count; i++)
+        {
+            var v = $"{ctx.Name}_{allId}_b{i + 1}";
+            vars.Add(v);
+            StoreVar(ctx, new StateVar { Name = v, CsName = $"branch {i + 1} ({callees[i].Callee.Name})", Type = TlaType.Str, Kind = VarKind.BranchPc, PerCaller = true, Method = ctx.Sym!.Name, Init = "[c \\in Callers |-> \"idle\"]", Comment = $"where branch {i + 1} of `{text}` is, per caller: idle, a step, done or thrown:<type>" });
+        }
+        var join = GetLabel(ctx, p, aw, "join", "join", p.Frames, text, joinBranches: vars);
+        foreach (var v in vars) ctx.BranchJoins[v] = join.Name;
+
+        var current = new List<(Path P, List<string> Values)> { (p, new List<string>()) };
+        for (int i = 0; i < callees.Count; i++)
+        {
+            var next = new List<(Path, List<string>)>();
+            foreach (var (q, values) in current)
+            {
+                var callerFrames = q.Frames;
+                var bq = q.Clone();
+                bq.Branch = vars[i];
+                Inline(ctx, bq, callees[i].Call, callees[i].Callee, null, awaited: true, branch: i + 1);
+                // Keep only the branch's own frame so the branch ends when its body does.
+                bq.Frames = ImmutableStack<Frame>.Empty.Push(bq.Frames.Peek());
+                foreach (var end in Run(ctx, bq))
+                {
+                    var r = end.Path;
+                    var value = end.NextPc != "idle" ? end.NextPc : end.Thrown is not null ? "thrown:" + end.Thrown : "done";
+                    r.Env[vars[i]] = Tla.Str(value);
+                    r.Frames = callerFrames;
+                    r.Branch = null;
+                    next.Add((r, values.Append(value).ToList()));
+                }
+            }
+            current = next;
+        }
+        foreach (var (r, values) in current)
+        {
+            if (values.All(v => v == "done" || v.StartsWith("thrown:")))
+            {
+                // Every branch finished without pausing: the await completes at once.
+                foreach (var v in vars) r.Env[v] = "\"idle\"";
+                var first = values.FirstOrDefault(v => v.StartsWith("thrown:"));
+                if (first is not null)
+                {
+                    var tname = first["thrown:".Length..];
+                    Throw(r, _exceptionTypes[tname], aw, $"{tname} from a branch of `{text}` at {_spec.SourceFile}:{Line(aw)} was not caught");
+                }
+                outs.Add(r);
+            }
+            else done.Add(new Ending(r, join.Name));
+        }
+    }
+
+    /// <summary>The paths out of a join label: all branches done, or the first branch (in argument order) that threw.</summary>
+    List<Path> JoinPaths(MethodCtx ctx, LabelRec lab, Path p)
+    {
+        var paths = new List<Path>();
+        var finished = "{" + string.Join(", ", new[] { "done" }.Concat(_exceptionTypes.Keys.Select(k => "thrown:" + k)).Select(Tla.Str)) + "}";
+        var reads = lab.JoinBranches.Select(v => Read(ctx, p, v)).ToList();
+        var ok = p.Clone();
+        foreach (var r in reads) AddCond(ok, $"{r} = \"done\"");
+        foreach (var v in lab.JoinBranches) ok.Env[v] = "\"idle\"";
+        paths.Add(ok);
+        for (int i = 0; i < reads.Count; i++)
+            foreach (var (tname, ttype) in _exceptionTypes)
+            {
+                var bad = p.Clone();
+                for (int j = 0; j < reads.Count; j++)
+                    AddCond(bad, j < i ? $"{reads[j]} = \"done\"" : j == i ? $"{reads[j]} = {Tla.Str("thrown:" + tname)}" : $"{reads[j]} \\in {finished}");
+                foreach (var v in lab.JoinBranches) bad.Env[v] = "\"idle\"";
+                Throw(bad, ttype, lab.Node!, $"{tname} from branch {i + 1} of `{lab.Text}` at {_spec.SourceFile}:{lab.Line} was not caught");
+                paths.Add(bad);
+            }
+        return paths;
+    }
+
+    /// <summary>The channel field behind ch.Writer or ch.Reader.</summary>
+    StateVar? ChannelOf(ExpressionSyntax e, string side) =>
+        e is MemberAccessExpressionSyntax { Name.Identifier.Text: var n } ma && n == side && FieldVarOf(ma.Expression) is { Kind: VarKind.Channel } v ? v : null;
+
+    static bool ChannelTryCondition(ExpressionSyntax cond, out InvocationExpressionSyntax? inv, out bool negated)
+    {
+        negated = false;
+        while (cond is ParenthesizedExpressionSyntax pe) cond = pe.Expression;
+        if (cond is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } not) { negated = true; cond = not.Operand; }
+        while (cond is ParenthesizedExpressionSyntax pe2) cond = pe2.Expression;
+        inv = cond as InvocationExpressionSyntax;
+        return inv?.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "TryRead" or "TryWrite" };
+    }
+
+    /// <summary>ch.Reader.TryRead(out x) or ch.Writer.TryWrite(v): the path where it succeeds and the path where it does not.</summary>
+    (Path Ok, Path Fail)? ChannelTry(MethodCtx ctx, Path p, InvocationExpressionSyntax inv)
+    {
+        if (inv.Expression is not MemberAccessExpressionSyntax { Name.Identifier.Text: var op } ma || op is not ("TryRead" or "TryWrite")) return null;
+        var chan = ChannelOf(ma.Expression, op == "TryRead" ? "Reader" : "Writer");
+        if (chan is null) return null;
+        var q = Read(ctx, p, chan.Name);
+        var ok = p.Clone(); ok.Touched = true; p.Touched = true;
+        if (op == "TryWrite")
+        {
+            var value = Expr(p, inv.ArgumentList.Arguments[0].Expression, ctx);
+            AddCond(ok, $"Len({q}) < {chan.Type.Length}");
+            ok.Env[chan.Name] = $"Append({q}, {value})";
+            AddCond(p, $"Len({q}) = {chan.Type.Length}");
+        }
+        else
+        {
+            AddCond(ok, $"{q} # <<>>");
+            var arg = inv.ArgumentList.Arguments[0].Expression;
+            string? target = arg switch
+            {
+                DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax sv } => LocalName(ctx, ok, Sem.GetDeclaredSymbol(sv)!, sv),
+                DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax } => null,
+                IdentifierNameSyntax { Identifier.Text: "_" } => null,
+                _ => Sem.GetSymbolInfo(arg).Symbol is ILocalSymbol l ? LocalName(ctx, ok, l, arg)
+                    : FieldVarOf(arg) is { Kind: VarKind.Field } fv ? fv.Name
+                    : throw new TranslationException("TryRead needs out var x, out _, a local or a model field", arg),
+            };
+            if (target is not null) ok.Env[target] = $"Head({q})";
+            ok.Env[chan.Name] = $"Tail({q})";
+            AddCond(p, $"{q} = <<>>");
+        }
+        return (ok, p);
     }
 
     bool CallStatement(MethodCtx ctx, Path p, InvocationExpressionSyntax inv, List<Ending> done)
@@ -990,21 +1542,12 @@ public sealed class Translator
         if (ct == "CsTla.Tla" && ms.Name == "Assume") { AddCond(p, Expr(p, args[0].Expression, ctx)); return false; }
         if (SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type))
         {
-            if (HasAttr(ms, "StubAttribute")) return false; // an outside call with no effect on the model
-            var decl = ms.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as MethodDeclarationSyntax
-                ?? throw new TranslationException($"cannot find {ms.Name}", inv);
-            if (ms.IsAsync) throw new TranslationException($"call {ms.Name} with await, and mark it [Stub] if it is an outside call", inv);
-            if (decl.DescendantNodes().OfType<ReturnStatementSyntax>().Any() && SingleExpression(decl) is null)
-                throw new TranslationException($"{ms.Name} can be inlined only if it has no return statements", inv);
-            // Inline the helper: bind its parameters, then run its body as part of this step.
-            for (int i = 0; i < ms.Parameters.Length; i++)
+            if (HasAttr(ms, "StubAttribute"))
             {
-                var pn = LocalName(ctx, ms.Parameters[i], inv);
-                p.Env[pn] = i < args.Count ? Expr(p, args[i].Expression, ctx) : "0";
+                if (ThrowsTypes(ms).Count > 0) throw new TranslationException($"{ms.Name} is marked [Throws]; await it so the checker can try both outcomes", inv);
+                return false; // an outside call with no effect on the model
             }
-            if (decl.Body is not null) p.Push(decl.Body.Statements.Select(x => (Item)new StmtItem(x)).ToList());
-            else if (decl.ExpressionBody is not null) p.Push(new ExprItem(decl.ExpressionBody.Expression));
-            return false;
+            throw new TranslationException($"internal: {ms.Name} should have been inlined", inv);
         }
         throw new TranslationException($"calls to {ct}.{ms.Name} are not supported in a model", inv);
     }
@@ -1053,7 +1596,7 @@ public sealed class Translator
         if (ctx.StoredNames.Contains(name))
         {
             var sv = ctx.StoredVars.First(x => x.Name == name);
-            if (p.IsStart) return sv.Type.Default;
+            if (p.IsStart) return DefaultOf(sv);
             ReadFromStorage.Add(name);
             return $"{name}[c]";
         }
@@ -1146,19 +1689,26 @@ public sealed class Translator
                 return Tla.Str(f.Name);
             case IFieldSymbol f when f.IsConst:
                 return Expr(p, (ExpressionSyntax)((VariableDeclaratorSyntax)f.DeclaringSyntaxReferences[0].GetSyntax()).Initializer!.Value, ctx);
+            case IFieldSymbol f when _fieldVars.TryGetValue(f, out var fv0) && fv0.Kind == VarKind.Channel:
+                throw new TranslationException($"use {f.Name}.Reader.Count, ReadAsync, TryRead or {f.Name}.Writer.WriteAsync, TryWrite; other channel members are not supported yet", e);
             case IFieldSymbol f when _fieldVars.TryGetValue(f, out var fv):
                 p.Touched = true;
                 if (ctx == MethodCtx.Constant) return fv.Name;
                 return Read(ctx, p, fv.Name);
             case ILocalSymbol or IParameterSymbol:
                 if (ctx == MethodCtx.Constant) throw new TranslationException("invariants cannot read locals", e);
-                return Read(ctx, p, LocalName(ctx, sym, e));
+                if (sym is ILocalSymbol { Type: var lt } && IsException(lt))
+                    throw new TranslationException("exception objects cannot be used in a model; catch the type without using the variable", e);
+                return Read(ctx, p, LocalName(ctx, p, sym, e));
             case IPropertySymbol { Name: "Length" } when e is MemberAccessExpressionSyntax ma:
             {
                 var arr = FieldVarOf(ma.Expression);
                 if (arr?.Type.Kind == TypeKind.Array) return arr.Type.Length.ToString();
                 break;
             }
+            case IPropertySymbol { Name: "Count" } when e is MemberAccessExpressionSyntax cma && ChannelOf(cma.Expression, "Reader") is { } ch:
+                p.Touched = true;
+                return $"Len({(ctx == MethodCtx.Constant ? ch.Name : Read(ctx, p, ch.Name))})";
             case IPropertySymbol { Name: "CurrentCount" } when e is MemberAccessExpressionSyntax ma2 && FieldVarOf(ma2.Expression) is { Kind: VarKind.Semaphore } sv:
                 p.Touched = true;
                 return ctx == MethodCtx.Constant ? sv.Name : Read(ctx, p, sv.Name);
@@ -1215,8 +1765,11 @@ public sealed class Translator
             Line = seg.Line,
             Description = seg.Description,
             Fair = HasAttr(ctx.Sym!, "FairAttribute"),
+            PcVar = seg.PcVar,
+            ExtraGuards = seg.ExtraGuards,
         };
         a.Params.AddRange(seg.Params);
+        bool branch = seg.PcVar != "pc";
         var seen = new HashSet<string>();
         foreach (var end in seg.Endings)
         {
@@ -1226,17 +1779,22 @@ public sealed class Translator
                 if (end.Path.Env.TryGetValue(g, out var v) && v != g) d.Updates[g] = v;
             if (ctx.PerCaller)
             {
+                // The caller's own position: pc, or this branch's variable (which ends as done or thrown:<type>).
+                var from = seg.PcGuard ?? "idle";
+                var to = end.NextPc;
+                if (branch && to == "idle") to = end.Thrown is not null ? "thrown:" + end.Thrown : "done";
+                bool callEnds = !branch && to == "idle";
                 foreach (var sv in ctx.StoredVars)
                 {
-                    var initial = seg.IsStart ? sv.Type.Default : $"{sv.Name}[c]";
+                    if (sv.Name == seg.PcVar) continue;
+                    var initial = seg.IsStart ? DefaultOf(sv) : $"{sv.Name}[c]";
                     var final = end.Path.Env.TryGetValue(sv.Name, out var fv) ? fv : initial;
-                    if (end.NextPc == "idle") final = sv.Type.Default;
+                    if (callEnds) final = DefaultOf(sv);
                     if (final != initial) d.Updates[sv.Name] = $"[{sv.Name} EXCEPT ![c] = {final}]";
                 }
-                var from = seg.PcGuard ?? "idle";
-                if (end.NextPc != from) d.Updates["pc"] = $"[pc EXCEPT ![c] = {Tla.Str(end.NextPc)}]";
+                if (to != from) d.Updates[seg.PcVar] = $"[{seg.PcVar} EXCEPT ![c] = {Tla.Str(to)}]";
             }
-            var key = string.Join("|", d.Conds) + "=>" + string.Join("|", d.Updates.OrderBy(k => k.Key).Select(k => k.Key + ":" + k.Value));
+        var key = string.Join("|", d.Conds) + "=>" + string.Join("|", d.Updates.OrderBy(k => k.Key).Select(k => k.Key + ":" + k.Value));
             if (seen.Add(key)) a.Disjuncts.Add(d);
         }
         // A path that changes nothing is a stutter step, which [Next]_vars allows anyway; leave it out for readability.
