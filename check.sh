@@ -97,7 +97,7 @@ for dir in samples/*/; do
     [[ "$line" == exit* || -z "$line" ]] && continue
     grep -qF -- "$line" "$out/check.log" || { echo "FAIL  $name: missing \"$line\""; ok=0; }
   done < "$dir/expect.txt"
-  if [[ $ok -eq 1 ]]; then echo "ok    $name: $(grep -m1 -E 'is broken|All checks passed' "$out/check.log")"; stamp_set "$name.check" "$check_key"
+  if [[ $ok -eq 1 ]]; then echo "ok    $name: $(grep -m1 -E 'is broken|All checks passed|failed after|^Exception' "$out/check.log")"; stamp_set "$name.check" "$check_key"
   else cat "$out/check.log"; failed=$((failed+1)); fi
 done
 

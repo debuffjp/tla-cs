@@ -18,7 +18,13 @@ public static class TracePrinter
             Verdict.Deadlock => "Every caller is stuck (deadlock)",
             _ => v.Name,
         };
-        if (check is not null && v.Kind == Verdict.Invariant && check.CsName != v.Name && check.Line == 0) what = $"Invariant broken: {check.CsName}";
+        if (v.Kind == Verdict.Invariant && v.Name == "NoFailures" && v.States.Count > 0)
+        {
+            var fv = map.Vars.FirstOrDefault(x => x.Kind == "Failure");
+            var msg = fv is null ? null : v.States[^1].Vars.GetValueOrDefault(fv.Name)?.Str;
+            what = msg is null ? "A Debug.Assert failed or an exception was thrown" : char.ToUpperInvariant(msg[0]) + msg[1..] + " failed";
+            if (msg is not null && msg.StartsWith("throw")) what = "Exception " + msg;
+        }
         sb.AppendLine($"{what} after {steps} step{(steps == 1 ? "" : "s")}:");
         sb.AppendLine();
 

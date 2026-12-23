@@ -637,7 +637,7 @@ public sealed class Translator
                 return;
             case ThrowStatementSyntax th:
                 ReleaseAll(ctx, p);
-                Fail(p, th, Tla.Str($"{_spec.SourceFile}:{Line(th)} throw"));
+                Fail(p, th, Tla.Str($"throw at {_spec.SourceFile}:{Line(th)}"));
                 done.Add(new Ending(p, "idle"));
                 return;
             case WhileStatementSyntax ws:
@@ -884,7 +884,10 @@ public sealed class Translator
                         ?? throw new TranslationException($"{ms.Name} returns no value", aw);
                     var dom = DomainFromAttrs(ms, resultType, aw)
                         ?? throw new TranslationException($"stub {ms.Name} needs [Values(...)] or [Range(min, max)] for the results it can return", ms.Locations.FirstOrDefault());
-                    rp = new ActionParam(Tla.Ident(ms.Name.EndsWith("Async") ? ms.Name[..^5].ToLowerInvariant() + "Result" : ms.Name.ToLowerInvariant() + "Result"), dom);
+                    // Name the result after what it is stored in; avoid clashing with a variable of the module.
+                    var baseName = _spec.Vars.Any(v => v.Name == targetVar) ? targetVar + "Result" : targetVar.Substring(ctx.Name.Length + 1);
+                    if (_spec.Vars.Any(v => v.Name == baseName) || _globals.Contains(baseName)) baseName += "Result";
+                    rp = new ActionParam(Tla.Ident(baseName), dom);
                 }
                 EndAt(ctx, p, aw, "await", p.Frames, text, done, targetVar, rp);
                 return;
@@ -928,7 +931,8 @@ public sealed class Translator
             _usesFailure = true; _globals.Add(FailVar);
             var cond = Expr(p, args[0].Expression, ctx);
             var cur = Read(ctx, p, FailVar);
-            var msg = Tla.Str($"{_spec.SourceFile}:{Line(inv)} Debug.Assert");
+            var note = args.Count > 1 && Sem.GetConstantValue(args[1].Expression).Value is string m ? ": " + m : "";
+            var msg = Tla.Str($"Debug.Assert at {_spec.SourceFile}:{Line(inv)}{note}");
             p.Env[FailVar] = $"IF {cond} THEN {cur} ELSE {msg}";
             return false;
         }

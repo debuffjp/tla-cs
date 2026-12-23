@@ -1,0 +1,2 @@
+exit 12
+Debug.Assert at Booking.Model.cs:20: a seat was sold twice failed
