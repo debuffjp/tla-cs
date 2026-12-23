@@ -1,0 +1,75 @@
+// Attributes and helpers that cstla model files use. This file has no dependencies,
+// so a model file compiles on its own and the tool can embed it when it translates.
+using System;
+
+namespace CsTla
+{
+    /// <summary>How finely calls interleave.</summary>
+    public enum Interleave
+    {
+        /// <summary>Other callers run only at an await (single-threaded context, such as Unity's main thread).</summary>
+        AtAwait,
+        /// <summary>Every statement that reads or writes a model field is its own step (thread-pool code).</summary>
+        AtSharedAccess,
+    }
+
+    /// <summary>Marks the class whose fields are the model's state.</summary>
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class TlaModelAttribute : Attribute
+    {
+        /// <summary>How many calls can be in flight at once.</summary>
+        public int Callers { get; set; } = 2;
+        public Interleave Interleave { get; set; } = Interleave.AtAwait;
+    }
+
+    /// <summary>A pure bool method that must hold in every reachable state.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class InvariantAttribute : Attribute { }
+
+    /// <summary>Same as [Invariant]; reads better next to [Eventually].</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class AlwaysAttribute : Attribute { }
+
+    /// <summary>A pure bool method that must become true at some point in every behaviour.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class EventuallyAttribute : Attribute { }
+
+    /// <summary>Whenever this pure bool method is true, the named one must become true later.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class LeadsToAttribute : Attribute
+    {
+        public LeadsToAttribute(string target) { Target = target; }
+        public string Target { get; }
+    }
+
+    /// <summary>The method keeps getting called while it can run (weak fairness).</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class FairAttribute : Attribute { }
+
+    /// <summary>An outside call (database, network). Awaiting it lets other callers run; its result is any value in [Values].</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class StubAttribute : Attribute { }
+
+    /// <summary>The values a parameter, or a stub's result, can take.</summary>
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter)]
+    public sealed class ValuesAttribute : Attribute
+    {
+        public ValuesAttribute(params object[] values) { Values = values; }
+        public object[] Values { get; }
+    }
+
+    /// <summary>Bounds an int parameter, a stub's result or a field. On a field, states outside the range are not explored.</summary>
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter | AttributeTargets.Field)]
+    public sealed class RangeAttribute : Attribute
+    {
+        public RangeAttribute(int min, int max) { Min = min; Max = max; }
+        public int Min { get; }
+        public int Max { get; }
+    }
+
+    public static class Tla
+    {
+        /// <summary>Paths where the condition is false are not explored.</summary>
+        public static void Assume(bool condition) { }
+    }
+}

@@ -1,0 +1,7 @@
+bin/
+obj/
+.check-cache/
+tools/*.jar
+.tla/
+*.nupkg
+local-feed/

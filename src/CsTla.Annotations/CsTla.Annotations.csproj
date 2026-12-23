@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <PackageId>CsTla.Annotations</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Attributes for cstla model files: [TlaModel], [Invariant], [Stub], [Values], [Range], [Fair], [Eventually], [LeadsTo].</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

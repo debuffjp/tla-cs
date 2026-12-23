@@ -1,0 +1,3 @@
+exit 12
+Invariant OneLoadAtATime is broken
+Invariant NeverStale is broken

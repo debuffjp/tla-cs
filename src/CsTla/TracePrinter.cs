@@ -1,0 +1,140 @@
+using System.Text;
+
+namespace CsTla.Tool;
+
+/// <summary>Prints a TLC counterexample as a sequence of C# calls.</summary>
+public static class TracePrinter
+{
+    public static string Print(TlaWriter.SourceMap map, Violation v)
+    {
+        var sb = new StringBuilder();
+        var check = map.Checks.FirstOrDefault(c => c.Name == v.Name);
+        string where = check is not null && check.Line > 0 ? $" ({map.Source}:{check.Line})" : "";
+        int steps = Math.Max(0, v.States.Count - 1);
+        string what = v.Kind switch
+        {
+            Verdict.Invariant => $"Invariant {check?.CsName ?? v.Name} is broken{where}",
+            Verdict.Property => $"Property {check?.CsName ?? v.Name} is broken{where}",
+            Verdict.Deadlock => "Every caller is stuck (deadlock)",
+            _ => v.Name,
+        };
+        if (check is not null && v.Kind == Verdict.Invariant && check.CsName != v.Name && check.Line == 0) what = $"Invariant broken: {check.CsName}";
+        sb.AppendLine($"{what} after {steps} step{(steps == 1 ? "" : "s")}:");
+        sb.AppendLine();
+
+        var shown = map.Vars.Where(x => x.Kind is "Field" or "Semaphore" or "Lock" or "Failure" or "Local").ToList();
+        if (v.States.Count > 0)
+        {
+            var init = v.States[0];
+            var globals = shown.Where(x => !x.PerCaller).Select(x => $"{x.CsName} = {Show(x, init.Vars.GetValueOrDefault(x.Name))}");
+            sb.AppendLine("     start      " + string.Join(", ", globals));
+        }
+        for (int i = 1; i < v.States.Count; i++)
+        {
+            var prev = v.States[i - 1];
+            var st = v.States[i];
+            var act = map.Actions.FirstOrDefault(a => a.Name == st.Action);
+            string caller = "";
+            long callerId = 0;
+            if (act is not null && act.PerCaller && st.Args.Count > 0 && st.Args[0].Kind == TlaValue.K.Int)
+            {
+                callerId = st.Args[0].Int;
+                caller = $"caller {callerId}";
+            }
+            string desc = act is null ? st.Action : Describe(map, act, st);
+            string loc = act is null ? "" : $"{map.Source}:{act.Line}";
+            sb.AppendLine($"  {i,2}  {caller,-9}  {desc}".PadRight(78) + "  " + loc);
+
+            var notes = new List<string>();
+            if (act is not null && act.PerCaller)
+            {
+                var pcBefore = prev.Vars.GetValueOrDefault("pc")?.At(callerId)?.Str;
+                var pcAfter = st.Vars.GetValueOrDefault("pc")?.At(callerId)?.Str;
+                if (pcAfter is not null)
+                {
+                    if (pcAfter == "idle") notes.Add(act.Kind == "Start" && pcBefore == "idle" ? "returns at once" : "returns");
+                    else
+                    {
+                        var lab = map.Labels.FirstOrDefault(l => l.Name == pcAfter);
+                        if (lab is not null) notes.Add(lab.Text.StartsWith("await") ? $"waits at `{lab.Text}` (line {lab.Line})" : $"pauses before {lab.Text}");
+                    }
+                }
+            }
+            var changes = new List<string>();
+            foreach (var x in shown)
+            {
+                var a = prev.Vars.GetValueOrDefault(x.Name);
+                var b = st.Vars.GetValueOrDefault(x.Name);
+                if (a is null || b is null) continue;
+                if (x.PerCaller)
+                {
+                    if (x.Kind == "Local") continue; // locals are shown only when they matter, through the fields they feed
+                    for (long c = 1; c <= map.Callers; c++)
+                    {
+                        var ea = a.At(c); var eb = b.At(c);
+                        if (ea is not null && eb is not null && !ea.Equals(eb)) changes.Add($"{x.CsName}[caller {c}] {Show(x, ea)} -> {Show(x, eb)}");
+                    }
+                }
+                else if (!a.Equals(b)) changes.Add($"{x.CsName} {Show(x, a)} -> {Show(x, b)}");
+            }
+            if (changes.Count > 0) notes.Add(string.Join(", ", changes));
+            foreach (var n in notes) sb.AppendLine(new string(' ', 17) + n);
+        }
+        if (v.States.Count > 1)
+        {
+            var last = v.States[^1];
+            var globals = shown.Where(x => !x.PerCaller).Select(x => $"{x.CsName} = {Show(x, last.Vars.GetValueOrDefault(x.Name))}");
+            sb.AppendLine("     end        " + string.Join(", ", globals));
+        }
+        if (v.Kind == Verdict.Property && v.LoopsTo is not null)
+        {
+            sb.AppendLine();
+            if (v.LoopsTo == -1) sb.AppendLine("  ...and then nothing else ever happens, so it never becomes true.");
+            else sb.AppendLine(v.LoopsTo <= 1
+                ? "  ...and then the steps above repeat from the start forever, so it never becomes true."
+                : $"  ...and then steps {v.LoopsTo} to {steps} repeat forever, so it never becomes true.");
+        }
+        return sb.ToString();
+    }
+
+    static string Describe(TlaWriter.SourceMap map, TlaWriter.MapAction act, TraceState st)
+    {
+        var argVals = st.Args.Skip(act.PerCaller ? 1 : 0).ToList();
+        var names = act.Params.Where(p => p != "c").ToList();
+        switch (act.Kind)
+        {
+            case "Start":
+            case "Sync":
+            {
+                var shownArgs = string.Join(", ", argVals.Select(a => Plain(a)));
+                return $"{act.Method}({shownArgs})" + (act.Kind == "Start" ? " starts" : "");
+            }
+            case "Resume":
+            {
+                var d = act.Description;
+                if (argVals.Count > 0) d += $", gets {Plain(argVals[0])}";
+                return d;
+            }
+            default:
+                return act.Description;
+        }
+    }
+
+    static string Plain(TlaValue v) => v.Kind switch
+    {
+        TlaValue.K.Bool => v.Bool ? "true" : "false",
+        TlaValue.K.Str => v.Str,
+        TlaValue.K.Tuple => "[" + string.Join(", ", v.Items.Select(Plain)) + "]",
+        _ => v.ToString(),
+    };
+
+    static string Show(TlaWriter.MapVar x, TlaValue? v)
+    {
+        if (v is null) return "?";
+        if (x.Kind == "Lock") return v.Kind == TlaValue.K.Int && v.Int == 0 ? "free" : $"held by caller {Plain(v)}";
+        if (x.Kind == "Failure") return v.Str == "none" ? "none" : v.Str;
+        if (v.Kind == TlaValue.K.Str && x.EnumName is not null) return $"{x.EnumName}.{v.Str}";
+        if (v.Kind == TlaValue.K.Tuple && x.EnumName is not null) return "[" + string.Join(", ", v.Items.Select(i => $"{x.EnumName}.{i.Str}")) + "]";
+        return Plain(v);
+    }
+}

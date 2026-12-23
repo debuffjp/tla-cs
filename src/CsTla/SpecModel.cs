@@ -1,0 +1,153 @@
+using Microsoft.CodeAnalysis;
+
+namespace CsTla.Tool;
+
+public enum TypeKind { Int, Bool, Enum, Array, Str }
+
+/// <summary>The TLA+ type of a model variable or parameter.</summary>
+public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyList<string>? Members = null, TlaType? Elem = null, int Length = 0)
+{
+    public static readonly TlaType Int = new(TypeKind.Int);
+    public static readonly TlaType Bool = new(TypeKind.Bool);
+    public static readonly TlaType Str = new(TypeKind.Str);
+
+    public string Default => Kind switch
+    {
+        TypeKind.Int => "0",
+        TypeKind.Bool => "FALSE",
+        TypeKind.Str => "\"none\"",
+        TypeKind.Enum => Tla.Str(Members![0]),
+        TypeKind.Array => $"[i \\in 1..{Length} |-> {Elem!.Default}]",
+        _ => throw new InvalidOperationException(),
+    };
+}
+
+public enum VarKind { Field, Local, Pc, Lock, Semaphore, Failure, Temp }
+
+public sealed class StateVar
+{
+    public required string Name { get; init; }
+    public required string CsName { get; init; }
+    public required TlaType Type { get; init; }
+    public required VarKind Kind { get; init; }
+    public bool PerCaller { get; init; }
+    public string? Method { get; init; }
+    public required string Init { get; init; }
+    public string Comment { get; init; } = "";
+    public (int Min, int Max)? Range { get; init; }
+}
+
+/// <summary>One way through a segment: its conditions and the new value of every variable it changes.</summary>
+public sealed class Disjunct
+{
+    public List<string> Conds { get; } = new();
+    /// <summary>Variable name to its full new value (for per-caller variables, already wrapped in EXCEPT).</summary>
+    public Dictionary<string, string> Updates { get; } = new();
+}
+
+public sealed record ActionParam(string Name, string Domain);
+
+public enum ActionKind { Start, Resume, Step, Sync }
+
+public sealed class TlaAction
+{
+    public required string Name { get; init; }
+    public required string Method { get; init; }
+    public required ActionKind Kind { get; init; }
+    public bool PerCaller { get; init; }
+    public string? PcGuard { get; init; }
+    public List<ActionParam> Params { get; } = new();
+    public List<Disjunct> Disjuncts { get; } = new();
+    public required int Line { get; init; }
+    public required string Description { get; init; }
+    public bool Fair { get; init; }
+}
+
+public sealed record NamedExpr(string Name, string Expr, string CsName, int Line);
+
+public sealed class LabelInfo
+{
+    public required string Name { get; init; }
+    public required string Method { get; init; }
+    public required int Line { get; init; }
+    /// <summary>What the caller is waiting at, as C# source.</summary>
+    public required string Text { get; init; }
+}
+
+public sealed class SpecModel
+{
+    public required string ModuleName { get; init; }
+    public required string SourceFile { get; init; }
+    public required int Callers { get; init; }
+    public required bool SharedAccess { get; init; }
+    public List<StateVar> Vars { get; } = new();
+    public List<TlaAction> Actions { get; } = new();
+    public List<NamedExpr> Invariants { get; } = new();
+    public List<NamedExpr> Properties { get; } = new();
+    public List<string> Constraints { get; } = new();
+    public List<LabelInfo> Labels { get; } = new();
+    public bool HasCallers => Vars.Any(v => v.Kind == VarKind.Pc);
+}
+
+public sealed class TranslationException : Exception
+{
+    public Location? Location { get; }
+    public TranslationException(string message, SyntaxNode? node = null) : base(message) => Location = node?.GetLocation();
+    public TranslationException(string message, Location? location) : base(message) => Location = location;
+
+    public string Format()
+    {
+        if (Location is null || !Location.IsInSource) return "error: " + Message;
+        var span = Location.GetLineSpan();
+        return $"{Path.GetFileName(span.Path)}:{span.StartLinePosition.Line + 1}:{span.StartLinePosition.Character + 1}: error: {Message}";
+    }
+}
+
+public static class Tla
+{
+    public static string Str(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
+    {
+        "ASSUME","ASSUMPTION","AXIOM","CASE","CHOOSE","CONSTANT","CONSTANTS","DOMAIN","ELSE","ENABLED","EXCEPT","EXTENDS",
+        "IF","IN","INSTANCE","LET","LOCAL","MODULE","OTHER","SF_","SUBSET","THEN","THEOREM","UNCHANGED","UNION","VARIABLE",
+        "VARIABLES","WF_","WITH","Init","Next","Spec","vars","pc","Callers","Fairness","Bounds","BOOLEAN","TRUE","FALSE","Nat","Int",
+        "c","failedAt","NoFailures",
+    };
+
+    public static string Ident(string name) => Reserved.Contains(name) ? name + "_" : name;
+
+    /// <summary>Wraps an expression in parentheses unless it is clearly one token.</summary>
+    public static string Paren(string e)
+    {
+        if (IsAtomic(e)) return e;
+        return "(" + e + ")";
+    }
+
+    static bool IsAtomic(string e)
+    {
+        if (e.Length == 0) return true;
+        if (e[0] == '~') return IsAtomic(e[1..]);
+        if (e.StartsWith('"') && e.EndsWith('"') && e.IndexOf('"', 1) == e.Length - 1) return true;
+        bool simple = true;
+        foreach (var ch in e) if (!(char.IsLetterOrDigit(ch) || ch == '_' || ch == '[' || ch == ']' || ch == '.')) { simple = false; break; }
+        if (simple) return true;
+        if ((e[0] == '(' || e[0] == '[' || e[0] == '<') && Closes(e)) return true;
+        return false;
+    }
+
+    /// <summary>True when the bracket opened at position 0 closes at the last character.</summary>
+    static bool Closes(string e)
+    {
+        int depth = 0; bool inStr = false;
+        for (int i = 0; i < e.Length; i++)
+        {
+            char ch = e[i];
+            if (ch == '"') inStr = !inStr;
+            if (inStr) continue;
+            if (ch == '(' || ch == '[' || (ch == '<' && i + 1 < e.Length && e[i + 1] == '<')) { depth++; if (ch == '<') i++; }
+            else if (ch == ')' || ch == ']' || (ch == '>' && i + 1 < e.Length && e[i + 1] == '>')) { depth--; if (ch == '>') i++; if (depth == 0 && i < e.Length - 1) return false; }
+        }
+        return depth == 0;
+    }
+}
