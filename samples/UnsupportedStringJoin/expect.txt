@@ -1,0 +1,2 @@
+exit 150
+Bad.Model.cs:12:17: error: strings in a model are labels
