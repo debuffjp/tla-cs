@@ -88,6 +88,18 @@ dotnet tla check samples/AgentRegistry/AgentRegistry.Model.cs
 `dotnet tla check` exits with 0 when every check passes, 12 when an invariant breaks and 13 when a liveness
 property breaks, so it can run in CI.
 
+## With a coding agent
+
+Paste this into your agent:
+
+```
+Read https://raw.githubusercontent.com/debuffjp/tla-cs/main/docs/llms.txt, then use tla-cs to check this project's async C# for race conditions. Show me the steps behind each failure, and ask before changing any code.
+```
+
+It can check a class directly or write the model for you. A pass only covers what is in the model, so ask what it
+left out. [docs/agent-skill](https://github.com/debuffjp/tla-cs/tree/main/docs/agent-skill) has a skill file you
+can add to your project.
+
 ## Checking a class as it is (preview)
 
 New in 0.4: point tla-cs at a class in your own code, with no model file.
