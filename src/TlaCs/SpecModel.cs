@@ -97,6 +97,8 @@ public sealed class SpecModel
     public required string SourceFile { get; init; }
     public required int Callers { get; init; }
     public required bool SharedAccess { get; init; }
+    /// <summary>Callers are model values under a TLC SYMMETRY set, not the numbers 1..n.</summary>
+    public bool SymmetricCallers { get; init; }
     public List<StateVar> Vars { get; } = new();
     public List<TlaAction> Actions { get; } = new();
     public List<NamedExpr> Invariants { get; } = new();
@@ -141,6 +143,9 @@ public static class Tla
         "VARIABLES","WF_","WITH","Init","Next","Spec","vars","pc","Callers","Fairness","Bounds","BOOLEAN","TRUE","FALSE","Nat","Int",
         "c","failedAt","NoFailures","NoStuckCallers","thrown","Len","Head","Tail","Append","Cardinality",
         "Put","Drop","Pick","SeqHas","SeqIndexOf","SeqRemoveAt","SeqRemove","SeqInsert",
+        // Symmetric callers add these and everything the TLC module defines.
+        "Symmetry","caller1","caller2","caller3","caller4","caller5","caller6","caller7","caller8",
+        "Print","PrintT","Assert","JavaTime","TLCGet","TLCSet","Permutations","SortSeq","RandomElement","Any","ToString","TLCEval",
     };
 
     public static string Ident(string name) => Reserved.Contains(name) ? name + "_" : name;

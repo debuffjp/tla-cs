@@ -6,7 +6,7 @@ The [README](../README.md) shows what tla-cs does and how to install it. This pa
 
 | Attribute | Meaning |
 | --- | --- |
-| `[TlaModel(Callers = n, Interleave = ...)]` | The class whose fields are the state; how many calls run at once; how finely they interleave |
+| `[TlaModel(Callers = n, Interleave = ..., SymmetricCallers = true)]` | The class whose fields are the state; how many calls run at once; how finely they interleave; whether callers are interchangeable (from 0.5, see [Symmetric callers](#symmetric-callers)) |
 | `[Invariant]`, `[Always]` | A pure bool method that must hold in every reachable state |
 | `[Eventually]` | A pure bool method that must become true in every behaviour |
 | `[LeadsTo(nameof(Q))]` | Whenever this method is true, `Q` must become true later |
@@ -95,6 +95,49 @@ When a model uses locks, semaphores, channels or `Task.WhenAll`, tla-cs adds one
 of a call must always be able to continue. If every such caller is waiting and nothing can run, the report says
 which callers are stuck and where. Keep in mind that `Callers` is the number of calls in flight: if all of them
 can block, the model may report a hang that more callers would avoid.
+
+## Symmetric callers
+
+From 0.5. Callers all run the same code, so two states that differ only in which caller is which lead to the
+same results. `[TlaModel(Callers = 3, SymmetricCallers = true)]` checks each such group of states once. The
+invariants, `Debug.Assert`s, uncaught exceptions and the stuck-caller check are checked as before, with fewer
+states. It is off by default.
+
+In the emitted TLA+ the callers become the model values `caller1` to `callerN`, and the `.cfg` gets a
+`SYMMETRY` line. A trace still says `caller 1`, `caller 2`; which caller gets which number is arbitrary, as
+it already was.
+
+It cannot be combined with `[Eventually]` or `[LeadsTo]`: with symmetry TLC can miss a broken liveness
+property, so tla-cs stops with exit 150 instead. Check those in a second model without `SymmetricCallers`. It
+is not available for `--class`.
+
+Distinct states on the samples that pass and have no liveness property, each run at 2, 3 and 4 callers
+without and with `SymmetricCallers` (TLC 1.8.0). The verdict was the same in all 96 pairs of runs, the 48 on
+the samples that fail included.
+
+| Sample | 2 callers | 3 callers | 4 callers |
+| --- | --- | --- | --- |
+| AgentRegistryFixed | 30 to 19 | 98 to 34 | 306 to 53 |
+| AsyncCacheFixed | 21 to 14 | 28 to 14 | 35 to 14 |
+| CheckoutFixed | 4 to 3 | 5 to 3 | 6 to 3 |
+| CounterInterlocked | 20 to 13 | 46 to 16 | 76 to 16 |
+| CounterLock | 27 to 16 | 61 to 19 | 100 to 19 |
+| DownloadsFixed | 7 to 4 | 19 to 6 | 47 to 8 |
+| GameShopFixed | 36 to 23 | 118 to 41 | 372 to 64 |
+| GameShopSemaphore | 55 to 30 | 230 to 60 | 865 to 100 |
+| JobQueueFixed | 7 to 5 | 15 to 7 | 31 to 9 |
+| LeaseFixed | 11 to 7 | 15 to 7 | 19 to 7 |
+| MatchmakerFixed | 8 to 6 | 10 to 6 | 12 to 6 |
+| NotifierFixed | 41 to 27 | 145 to 49 | 545 to 81 |
+| PaymentTimeoutFixed | 563 to 299 | 9,269 to 1,838 | 155,855 to 9,078 |
+| ReportCacheFixed | 7 to 4 | 19 to 6 | 47 to 8 |
+| RewardsFixed | 10 to 6 | 14 to 6 | 18 to 6 |
+| SeatBookingFixed | 30 to 19 | 98 to 34 | 306 to 53 |
+| WalletFixed | 33 to 21 | 105 to 37 | 321 to 57 |
+
+The saving grows with the number of callers: at most 2 times with two, 6 times with three and 24 times with
+four. Several of these invariants are written for two callers, so the larger runs measure the search, not the
+samples.
 
 ## Checking a class as it is (preview)
 

@@ -1,0 +1,2 @@
+exit 150
+SymmetricCallers cannot be used with [Eventually] or [LeadsTo]

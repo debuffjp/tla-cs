@@ -20,6 +20,11 @@ namespace TlaCs
         /// <summary>How many calls can be in flight at once.</summary>
         public int Callers { get; set; } = 2;
         public Interleave Interleave { get; set; } = Interleave.AtAwait;
+        /// <summary>
+        /// Check each set of states that differ only in which caller is which once, instead of once per
+        /// renaming of the callers. Fewer states, same invariants. Not allowed with [Eventually] or [LeadsTo].
+        /// </summary>
+        public bool SymmetricCallers { get; set; }
     }
 
     /// <summary>A pure bool method that must hold in every reachable state.</summary>

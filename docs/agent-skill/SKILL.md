@@ -21,7 +21,8 @@ description: Use when asked to check async or concurrent C# for races, double-sp
    Collections (`List`, `Queue`, `HashSet`, `Dictionary`, `ConcurrentDictionary`) hold at most 3 items unless
    the field has `[MaxCount(n)]`; strings are labels only (compare, use as keys, `[Values("a", "b")]`).
 6. Choose the interleaving: leave the default for async code on one context; use
-   `Interleave = Interleave.AtSharedAccess` for thread-pool code.
+   `Interleave = Interleave.AtSharedAccess` for thread-pool code. If the search is slow with three or more
+   callers and the model has no `[Eventually]` or `[LeadsTo]`, add `SymmetricCallers = true`.
 7. Run `dotnet tla check Name.Model.cs`. On exit 150, fix the construct the message names, then rerun.
 8. On exit 12 or 13, read the trace bottom-up: the last step breaks the check, earlier steps show the
    interleaving that set it up. Propose a fix in the real code, mirror it in the model, and rerun until it passes.

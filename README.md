@@ -147,7 +147,9 @@ It also handles try/catch/finally, `Task.WhenAll` and `Task.WhenAny` of model me
 `lock`, `Interlocked`, `SemaphoreSlim` (with timeouts and cancellation) and `System.Threading.Channels`. As in
 .NET, a missing key, a duplicate `Add`, an empty `Dequeue` and a collection changed during `foreach` throw.
 For thread-pool code, `[TlaModel(Interleave = Interleave.AtSharedAccess)]`
-makes every field read or write its own step, so `count++` can lose an update.
+makes every field read or write its own step, so `count++` can lose an update. With three or more callers,
+`SymmetricCallers = true` checks states that differ only in which caller is which once
+([how much it saves](https://github.com/debuffjp/tla-cs/blob/main/docs/reference.md#symmetric-callers)).
 
 When a construct is not supported, tla-cs stops with the file, line and reason rather than guessing. Not
 supported yet: catch filters, recursion, unbounded channels, the results of `Task.WhenAll`, `Task.Run`, lists

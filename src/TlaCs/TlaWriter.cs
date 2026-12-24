@@ -30,6 +30,8 @@ public static class TlaWriter
         var modules = new List<string> { "Integers" };
         if (s.UsesSequences) modules.Add("Sequences");
         if (s.UsesFiniteSets) modules.Add("FiniteSets");
+        bool symmetric = s.SymmetricCallers && s.HasCallers;
+        if (symmetric) modules.Add("TLC");
         sb.AppendLine("EXTENDS " + string.Join(", ", modules));
         sb.AppendLine();
         if (s.Helpers.Count > 0)
@@ -39,7 +41,14 @@ public static class TlaWriter
         }
         if (s.HasCallers)
         {
-            sb.AppendLine($"Callers == 1..{s.Callers}");
+            if (symmetric)
+            {
+                sb.AppendLine("\\* SymmetricCallers: callers are names, and states that differ only in which caller is which count as one.");
+                sb.AppendLine($"CONSTANTS {string.Join(", ", CallerNames(s))}");
+                sb.AppendLine($"Callers == {{{string.Join(", ", CallerNames(s))}}}");
+                sb.AppendLine("Symmetry == Permutations(Callers)");
+            }
+            else sb.AppendLine($"Callers == 1..{s.Callers}");
             sb.AppendLine();
         }
 
@@ -154,6 +163,8 @@ public static class TlaWriter
         return sb.ToString();
     }
 
+    static IEnumerable<string> CallerNames(SpecModel s) => Enumerable.Range(1, s.Callers).Select(i => "caller" + i);
+
     static string Call(TlaAction a)
     {
         var call = a.Params.Count > 0 ? $"{a.Name}({string.Join(", ", a.Params.Select(p => p.Name))})" : a.Name;
@@ -178,6 +189,12 @@ public static class TlaWriter
     {
         var sb = new StringBuilder();
         sb.AppendLine("SPECIFICATION Spec");
+        if (s.SymmetricCallers && s.HasCallers)
+        {
+            sb.AppendLine("CONSTANTS");
+            foreach (var c in CallerNames(s)) sb.AppendLine($"    {c} = {c}");
+            sb.AppendLine("SYMMETRY Symmetry");
+        }
         if (s.Constraints.Count > 0) sb.AppendLine("CONSTRAINT Bounds");
         foreach (var i in s.Invariants) sb.AppendLine($"INVARIANT {i.Name}");
         foreach (var p in s.Properties) sb.AppendLine($"PROPERTY {p.Name}");

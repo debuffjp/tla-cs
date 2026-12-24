@@ -19,6 +19,7 @@
 - Parameters of public methods need [Values(...)] or [Range(min, max)] unless they are bool or an enum.
 - Checks: [Invariant] bool methods (expression-bodied, no parameters); [Eventually]; [LeadsTo(nameof(Other))]; Debug.Assert; exceptions nothing catches.
 - Interleaving: AtAwait (default, callers switch only at await) or Interleave.AtSharedAccess (every field access is a step; count++ is two steps; lock, Interlocked, SemaphoreSlim matter).
+- Fewer states (0.5): [TlaModel(Callers = 3, SymmetricCallers = true)] checks states that differ only in which caller is which once. Not with [Eventually] or [LeadsTo] (exit 150) and not with --class.
 - Fairness: steps after the first await of a started call are weakly fair; mark a method [Fair] if it must keep getting called.
 
 ## Check a class as it is (preview, 0.4)

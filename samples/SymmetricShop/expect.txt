@@ -1,0 +1,3 @@
+exit 12
+Invariant NeverNegative is broken
+caller 2   BuyAsync(6) starts

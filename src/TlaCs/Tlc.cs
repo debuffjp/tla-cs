@@ -127,7 +127,10 @@ public sealed class TlaValue
             return new TlaValue { Kind = K.Record, Fields = fields };
         }
         int st2 = i; while (i < s.Length && !char.IsWhiteSpace(s[i]) && s[i] != ',' && s[i] != '>' && s[i] != ')' && s[i] != '}' && s[i] != ']') i++;
-        return new TlaValue { Kind = K.Other, Str = s[st2..i] };
+        var word = s[st2..i];
+        // With SymmetricCallers a caller prints as caller1..caller8; everything downstream wants its number.
+        if (word.Length == 7 && word.StartsWith("caller") && word[6] is >= '1' and <= '8') return new TlaValue { Kind = K.Int, Int = word[6] - '0' };
+        return new TlaValue { Kind = K.Other, Str = word };
     }
 }
 

@@ -42,7 +42,7 @@ public sealed partial class Translator
         _storeAll = storeAll;
         _storedSet = storedSet;
         _real = l.Real;
-        int callers = l.Callers; bool shared = l.Threads;
+        int callers = l.Callers; bool shared = l.Threads, symmetric = false;
         if (!_real)
         {
             var attr = _type.GetAttributes().First(a => a.AttributeClass?.Name == "TlaModelAttribute");
@@ -51,6 +51,7 @@ public sealed partial class Translator
             {
                 if (k == "Callers") callers = (int)v.Value!;
                 if (k == "Interleave") shared = (int)v.Value! == 1;
+                if (k == "SymmetricCallers") symmetric = (bool)v.Value!;
             }
         }
         if (callers < 1 || callers > 8) throw new TranslationException("Callers must be between 1 and 8", l.ModelClass.Identifier.GetLocation());
@@ -60,6 +61,7 @@ public sealed partial class Translator
             SourceFile = System.IO.Path.GetFileName(l.File),
             Callers = callers,
             SharedAccess = shared,
+            SymmetricCallers = symmetric,
         };
     }
 
@@ -122,6 +124,9 @@ public sealed partial class Translator
         if (_real) SplitWide();
 
         CollectInvariants(methods);
+        // TLC's symmetry reduction can miss a broken liveness property, so the two are never combined.
+        if (_spec.SymmetricCallers && _spec.Properties.Count > 0)
+            throw new TranslationException("SymmetricCallers cannot be used with [Eventually] or [LeadsTo]: with symmetry TLC can miss a broken liveness property. Remove SymmetricCallers = true, or check the liveness properties in a second model without it", _l.ModelClass.Identifier.GetLocation());
         // SemaphoreSlim(initial, max): a Release past max throws SemaphoreFullException, which is always a bug, so it is a check.
         foreach (var (sem, max) in _semMax)
         {

@@ -5,6 +5,11 @@
 - `dotnet tla check` and `run` download TLC 1.8.0 (`tla2tools.jar`) to `~/.tla-cs/` when no jar is found, and
   keep it only if its SHA-256 matches the one built into tla-cs. A jar from `--jar`, `TLA_CS_TLC_JAR`, next to
   the tool, `~/.tla-cs/` or a `tools/` folder is still used first. Before 0.5 a missing jar was exit 3.
+- `[TlaModel(SymmetricCallers = true)]` checks states that differ only in which caller is which once, through
+  a TLC `SYMMETRY` set. On the samples at four callers it explores 2 to 17 times fewer states with the same
+  verdicts; the table is in `docs/reference.md`. It is refused with `[Eventually]` or `[LeadsTo]`, where
+  symmetry can hide a failure. Off by default.
+- Three new samples: `SymmetricShop`, `SymmetricCounterLock` and `UnsupportedSymmetricLiveness`.
 
 ## 0.4.0
 
