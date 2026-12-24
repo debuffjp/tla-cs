@@ -164,7 +164,7 @@ full list of supported C#, the commands and exit codes.
 
 ## Samples
 
-Each bug in `samples/` has a fixed version next to it that passes:
+Each bug in `samples/` has a fixed version next to it that passes, except `SymmetricShop`:
 
 | Sample | Bug |
 | --- | --- |
@@ -186,6 +186,10 @@ Each bug in `samples/` has a fixed version next to it that passes:
 | Downloads | `catch (TaskCanceledException)` misses a cancel that lands while `WaitAsync` waits |
 | RealAgentCache | An ordinary class with no model attributes: two callers create the same agent across an await |
 | RealRateGate | An ordinary class with no model attributes, checked with `--threads`: a cancel while waiting releases the gate twice |
+| SymmetricShop | The GameShop bug with three callers and `SymmetricCallers` |
+
+`SymmetricCounterLock` is a passing model with `SymmetricCallers`. The `Unsupported...` samples check the errors
+tla-cs gives for C# it cannot read, and for `SymmetricCallers` with a liveness property.
 
 ## How it relates to tla-ts
 
