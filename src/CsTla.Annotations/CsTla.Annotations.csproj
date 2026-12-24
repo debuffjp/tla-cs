@@ -3,9 +3,7 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <PackageId>CsTla.Annotations</PackageId>
-    <Version>0.2.0</Version>
-    <Description>Attributes for cstla model files: [TlaModel], [Invariant], [Stub], [Values], [Range], [Fair], [Eventually], [LeadsTo].</Description>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>Attributes for cstla model files: [TlaModel], [Invariant], [Stub], [Throws], [Values], [Range], [MaxCount], [Fair], [Eventually], [LeadsTo]. Reference it for editor support; the cstla tool has its own copy.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>CS1591</NoWarn>
   </PropertyGroup>

@@ -14,6 +14,8 @@ description: Use when asked to check async or concurrent C# for races, double-sp
 4. Write what must stay true as `[Invariant] bool X() => ...;`, and what must eventually happen as
    `[Eventually]` or `[LeadsTo(nameof(Y))]`.
 5. Bound anything that can grow forever: a guard such as `if (version >= 2) return;`, or `[Range]` on the field.
+   Collections (`List`, `Queue`, `HashSet`, `Dictionary`, `ConcurrentDictionary`) hold at most 3 items unless
+   the field has `[MaxCount(n)]`; strings are labels only (compare, use as keys, `[Values("a", "b")]`).
 6. Choose the interleaving: leave the default for async code on one context; use
    `Interleave = Interleave.AtSharedAccess` for thread-pool code.
 7. Run `dotnet tla check Name.Model.cs`. On exit 150, fix the construct the message names, then rerun.

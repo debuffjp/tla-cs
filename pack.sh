@@ -8,7 +8,7 @@ dotnet pack src/CsTla.Annotations -c Release -o local-feed -nologo -v q
 dotnet pack src/CsTla -c Release -o local-feed -nologo -v q
 ls local-feed
 TOOLS=$(mktemp -d)
-dotnet tool install CsTla.Tool --tool-path "$TOOLS" --add-source ./local-feed --version 0.2.0 > /dev/null
+dotnet tool install CsTla.Tool --tool-path "$TOOLS" --add-source ./local-feed --version "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Directory.Build.props)" > /dev/null
 cp samples/GameShop/Shop.Model.cs "$TOOLS/"
 cd "$TOOLS"
 set +e

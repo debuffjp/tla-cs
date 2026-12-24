@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.3.0</Version>
+    <Authors>Greg Hodson</Authors>
+    <Copyright>Copyright (c) 2026 Greg Hodson</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/debuffjp/cstla</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/debuffjp/cstla</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>tla+;tlc;model-checking;formal-verification;async;concurrency;race-condition</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+</Project>

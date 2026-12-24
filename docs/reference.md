@@ -14,6 +14,7 @@ The [README](../README.md) shows what cstla does and how to install it. This pag
 | `[Stub]` | An outside call; awaiting it lets other callers run; its result comes from `[Values]`, `[Range]` or its type |
 | `[Throws(typeof(E), ...)]` | On a stub: awaiting it can throw one of these exceptions as well as complete |
 | `[Values(...)]`, `[Range(min, max)]` | The values a parameter or stub result takes; `[Range]` on a field bounds the search |
+| `[MaxCount(n)]` | On a collection field: the most items it may hold (3 without it); growing past it is reported |
 | `Tla.Assume(cond)` | Paths where `cond` is false are not explored |
 
 ## How calls interleave
@@ -36,6 +37,11 @@ completes. Starting a new call is not fair unless the method has `[Fair]`. Liven
 | Construct | Status |
 | --- | --- |
 | `int`, `bool`, enums, fixed-size arrays of those | Yes |
+| `string` as a label: `==`, `!=`, `null`, `string.IsNullOrEmpty`, dictionary keys, `[Values("a", "b")]` | Yes; joining, slicing and formatting are not |
+| `List`, `Queue`, `HashSet`, `Dictionary`, `ConcurrentDictionary` of the types above, as fields or locals | Yes, with `[MaxCount]`; see Collections below |
+| `foreach` over a collection, its `Keys` or `Values`, an array field, or a copy (`ToArray()`, `ToList()`) | Yes |
+| `await Task.WhenAny(...)` of model methods, `Task.Delay(n)` and task locals started just before it | Yes; see Task.WhenAny below |
+| `SemaphoreSlim.WaitAsync(timeout)` and `WaitAsync(token)`, `new SemaphoreSlim(initial, max)` | Yes: it can time out or be cancelled; `Release` past `max` is reported |
 | Parameters with `[Values]` or `[Range]`; `bool` and enum parameters take every value | Yes |
 | `if`/`else`, `return`, `while` and `for` with a small bound | Yes |
 | `try`/`catch`/`finally`, `throw`, `throw;`, catch by type or base type | Yes |
@@ -48,8 +54,30 @@ completes. Starting a new call is not fair unless the method has `[Fair]`. Liven
 | `Debug.Assert`, and exceptions nothing catches (reported as failures) | Yes |
 | Catch filters (`when`), using the exception object, recursion | No: stops with the line and a reason |
 | Unbounded channels, `Complete`, `ReadAllAsync`, `await foreach` | No: stops with the line and a reason |
-| Results of `Task.WhenAll`, lists of tasks, `Task.WhenAny`, `Task.Run`, a WhenAll inside a WhenAll branch | No: stops with the line and a reason |
-| `return await` inside a called method, collections, strings, floats, memory reordering | No: stops with the line and a reason |
+| Results of `Task.WhenAll`, lists of tasks built at run time, `Task.Run`, `TaskCompletionSource`, a WhenAll or WhenAny inside a task of another | No: stops with the line and a reason |
+| `return await` inside a called method, `break` and `continue`, collections of collections, floats, memory reordering | No: stops with the line and a reason |
+
+## Collections
+
+A `List` or `Queue` is a TLA+ sequence, a `HashSet` a set and a `Dictionary` a function from its keys, so the
+generated spec stays readable. Each holds at most `[MaxCount(n)]` items (3 by default); an `Add` that would go
+past that ends the run with a message naming the field, so a limit that is too small shows instead of hiding
+states. These throw as they do in .NET: `KeyNotFoundException` for a missing key, `ArgumentException` for a
+duplicate `Dictionary.Add`, `ArgumentOutOfRangeException` for a bad index, `InvalidOperationException` for an
+empty `Dequeue` or `Peek`, and `InvalidOperationException` at the next step of a `foreach` whose collection
+changed, compared by value. A `foreach` over a copy is never checked. `ConcurrentDictionary` methods are
+single steps; `GetOrAdd` takes a value, and `AddOrUpdate` takes lambdas with one expression. A plain
+`Dictionary` written from two threads at once can corrupt itself in .NET; cstla does not model that.
+
+## Task.WhenAny
+
+`await Task.WhenAny(a, b)` resumes once any of its tasks has finished, and its result is that task. The other
+tasks keep running, even after the call that started them ends, so their later writes show up in the search.
+A task can be a call to an async model method, `Task.Delay(n)` (which may finish at any point), or a local
+declared just before the `WhenAny`, such as `var save = SaveAsync();`, which lets you write
+`if (first == timeout)`. A task's exception stays in it: `WhenAny` itself never throws, `await save` or
+`await first` rethrows, and a task nobody awaits drops it, as .NET does. If the same caller reaches the same
+`WhenAny` again while a task from its last visit is still running, it waits for that task first.
 
 ## Waits that complete at once
 
@@ -93,4 +121,10 @@ exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the mod
 | Wallet / WalletFixed | Overdraft across two awaited helper methods; fixed by a re-check that throws to the caller | Broken / passes |
 | Rewards / RewardsFixed | Coins lost between two `Task.WhenAll` branches, with one caller | Broken / passes |
 | Matchmaker / MatchmakerFixed | Two matchers each take one player and wait forever on a channel; fixed with `TryRead` | Stuck / passes |
-| Unsupported, UnsupportedCatchFilter, UnsupportedRecursion, UnsupportedUnboundedChannel, UnsupportedWhenAllResult | The error message for unsupported code | Translation error |
+| AgentRegistry / AgentRegistryFixed | A duplicate `Dictionary.Add` after an await; fixed with `TryAdd` | Broken / passes |
+| JobQueue / JobQueueFixed | An empty `Queue.Dequeue` after an await; fixed with `TryDequeue` | Broken / passes |
+| Notifier / NotifierFixed | A list changed during an await inside `foreach`; fixed by looping over a copy | Broken / passes |
+| Lease / LeaseFixed | Two workers claim a job with a string; fixed by claiming before the await | Broken / passes |
+| PaymentTimeout / PaymentTimeoutFixed | `Task.WhenAny` timeout while the charge keeps running; fixed by awaiting it and refunding | Broken / passes |
+| ReportCache / ReportCacheFixed | A timed-out `WaitAsync` whose `finally` still releases; fixed by checking the result | Broken / passes |
+| Unsupported, UnsupportedCatchFilter, UnsupportedRecursion, UnsupportedUnboundedChannel, UnsupportedWhenAllResult, UnsupportedStringJoin, UnsupportedTaskRun | The error message for unsupported code | Translation error |

@@ -7,7 +7,7 @@ wrote, it prints it as a list of C# calls.
 You don't need to know TLA+. cstla uses the TLA+ model checker (TLC) to do the search and keeps the
 generated spec next to your file in case you want to read it.
 
-Status: early (0.2). It handles a deliberately small part of C#, listed below.
+Status: early (0.3). It handles a deliberately small part of C#, listed below.
 
 ## The kind of bug it finds
 
@@ -65,18 +65,26 @@ pass the gold check before either takes the gold. No threads are involved: an `a
 
 ## Try it
 
-You need the .NET 10 SDK and Java 11 or newer. The tool is not on NuGet yet, so from a clone of this
-repository, install it from a local package feed:
+You need the .NET 10 SDK and Java 11 or newer. Install the tool and the TLA+ checker it runs:
 
 ```
-./pack.sh                                                    # builds the packages into ./local-feed
-dotnet tool install -g CsTla.Tool --add-source ./local-feed
+dotnet tool install -g CsTla.Tool
 mkdir -p ~/.cstla
 curl -L -o ~/.cstla/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-dotnet tla check samples/GameShop/Shop.Model.cs
 ```
 
-If `dotnet tla` is not found, add `~/.dotnet/tools` to your `PATH`.
+Save the shop above as `Shop.Model.cs` and run `dotnet tla check Shop.Model.cs`. If `dotnet tla` is not
+found, add `~/.dotnet/tools` to your `PATH`. A model compiles on its own; for attributes in your editor, add
+the `CsTla.Annotations` package to a project.
+
+To build from source instead:
+
+```
+git clone https://github.com/debuffjp/cstla && cd cstla
+./pack.sh                                                    # builds the packages into ./local-feed
+dotnet tool install -g CsTla.Tool --add-source ./local-feed
+dotnet tla check samples/GameShop/Shop.Model.cs
+```
 
 `dotnet tla check` exits with 0 when every check passes, 12 when an invariant breaks and 13 when a liveness
 property breaks, so it can run in CI.
@@ -86,7 +94,9 @@ property breaks, so it can run in CI.
 A model is a C# file with one class marked `[TlaModel]`. Copy in only the state and logic that matter, and
 keep it small: the checker explores every reachable state.
 
-- **Fields** are the state: `int`, `bool`, enums, fixed-size arrays, `SemaphoreSlim`, bounded channels.
+- **Fields** are the state: `int`, `bool`, strings, enums, fixed-size arrays, `List`, `Queue`, `HashSet`,
+  `Dictionary`, `ConcurrentDictionary`, `SemaphoreSlim` and bounded channels. A collection holds at most 3
+  items unless you give it `[MaxCount(n)]`.
 - **Public methods** are what callers do. Give parameters `[Values(...)]` or `[Range(min, max)]`.
 - **Outside calls** (database, network) are `[Stub]` methods. Awaiting one lets other callers run. Add
   `[Throws(typeof(E))]` if the call can fail.
@@ -94,18 +104,21 @@ keep it small: the checker explores every reachable state.
   `[LeadsTo]` check that something good happens in the end.
 - **Your own async helpers** can stay: awaiting another method of the model runs its body as part of the call.
 
-It also handles try/catch/finally, `Task.WhenAll` of model methods, `lock`, `Interlocked`, `SemaphoreSlim`
-and `System.Threading.Channels`. For thread-pool code, `[TlaModel(Interleave = Interleave.AtSharedAccess)]`
+It also handles try/catch/finally, `Task.WhenAll` and `Task.WhenAny` of model methods and `Task.Delay`,
+`lock`, `Interlocked`, `SemaphoreSlim` (with timeouts and cancellation) and `System.Threading.Channels`. As in
+.NET, a missing key, a duplicate `Add`, an empty `Dequeue` and a collection changed during `foreach` throw.
+For thread-pool code, `[TlaModel(Interleave = Interleave.AtSharedAccess)]`
 makes every field read or write its own step, so `count++` can lose an update.
 
 When a construct is not supported, cstla stops with the file, line and reason rather than guessing. Not
-supported yet: catch filters, recursion, unbounded channels, the results of `Task.WhenAll`, `Task.WhenAny`,
-`Task.Run`, collections, strings and floats.
+supported yet: catch filters, recursion, unbounded channels, the results of `Task.WhenAll`, `Task.Run`, lists
+of tasks built at run time, `TaskCompletionSource`, collections of collections, joining or formatting
+strings, and floats.
 
 A pass means no order of calls breaks your rules within the bounds you set (the number of callers and the
 values you listed). It says nothing about code you left out of the model.
 
-[docs/reference.md](docs/reference.md) has every attribute, the exact interleaving and fairness rules, the
+[docs/reference.md](https://github.com/debuffjp/cstla/blob/main/docs/reference.md) has every attribute, the exact interleaving and fairness rules, the
 full list of supported C#, the commands and exit codes.
 
 ## Samples
@@ -123,6 +136,12 @@ Each bug in `samples/` has a fixed version next to it that passes:
 | Counter | A lost `count++` in thread-pool code |
 | Lobby | A full lobby never empties because nothing keeps the matcher running (liveness) |
 | SeatBooking | A seat sold twice, caught by `Debug.Assert` |
+| AgentRegistry | Two messages create the same agent, and the second `Dictionary.Add` throws |
+| JobQueue | Two workers see one job, and the second `Dequeue` finds the queue empty |
+| Notifier | A subscriber added during an await in `foreach` makes the loop throw |
+| Lease | Two workers both claim a job by writing their name |
+| PaymentTimeout | `Task.WhenAny` times out, but the charge still goes through afterwards |
+| ReportCache | A timed-out `WaitAsync` releases a slot it never took |
 
 ## How it relates to tla-ts
 
@@ -137,7 +156,8 @@ per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). cstla
 `./check.sh` is the only test entry point, and it skips work whose inputs have not changed. It rebuilds when
 `src/` changes, re-translates a sample when `src/` or the sample changes (diffing against the golden `.tla`
 in `samples/<name>/expected/`), and re-runs TLC only when the emitted TLA+, the expectation or the TLC jar
-changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+.
+changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+. CI runs the same script and
+keeps its stamps between runs; [CHANGELOG.md](https://github.com/debuffjp/cstla/blob/main/CHANGELOG.md) lists what changed in each version.
 
 ## Licence
 

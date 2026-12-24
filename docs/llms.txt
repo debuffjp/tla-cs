@@ -2,11 +2,19 @@
 
 > cstla model-checks async C#: it splits each async method at its awaits, writes TLA+, runs TLC and prints failures as C# calls.
 
+## Install
+- dotnet tool install -g CsTla.Tool, then put tla2tools.jar (github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar) in ~/.cstla/. Needs the .NET 10 SDK and Java 11+.
+- From source: git clone https://github.com/debuffjp/cstla, run ./pack.sh, then dotnet tool install -g CsTla.Tool --add-source ./local-feed.
+
 ## Use it
 - Write a small model class marked [TlaModel(Callers = 2)] in a file named Name.Model.cs. Fields are the state; public methods are what callers do.
 - Run: dotnet tla check Name.Model.cs. Exit 0 = every check passed; 12 = an invariant broke or callers got stuck; 13 = a liveness property broke; 150 = the model uses unsupported C# (the message gives file:line and a reason).
 - Outside calls (database, network) are private methods marked [Stub]; awaiting one lets other callers run. A stub's result comes from [Values(...)], [Range(min, max)] or its type (bool, enum). Add [Throws(typeof(E))] if the call can fail.
 - Awaiting another model method runs its body inside the caller's call (returns and exceptions included). await Task.WhenAll(A(), B()) runs model methods as interleaving branches.
+- var first = await Task.WhenAny(work, timeout) resumes when any task finishes; the others keep running, even after the call ends. Tasks are model method calls, Task.Delay(n), or locals declared just before (var work = SaveAsync();). Compare with first == timeout; await a task to rethrow its exception.
+- Collections: List, Queue, HashSet, Dictionary, ConcurrentDictionary of int, bool, enum or string, at most 3 items unless the field has [MaxCount(n)]. A missing key, duplicate Add, empty Dequeue, index out of range or a change during foreach throws as in .NET; foreach over items.ToArray() is not checked.
+- Strings are labels: ==, !=, keys, [Values("a", "b")], null. No joining, slicing or formatting.
+- SemaphoreSlim: var got = await gate.WaitAsync(100) can time out (false); WaitAsync(token) can be cancelled (TaskCanceledException); new SemaphoreSlim(1, 1) adds a check that Release never goes past 1.
 - Channels: Channel.CreateBounded<T>(n) with ReadAsync, WriteAsync, TryRead, TryWrite, Reader.Count. Models with locks, semaphores, channels or WhenAll also check that no caller gets stuck.
 - Parameters of public methods need [Values(...)] or [Range(min, max)] unless they are bool or an enum.
 - Checks: [Invariant] bool methods (expression-bodied, no parameters); [Eventually]; [LeadsTo(nameof(Other))]; Debug.Assert; exceptions nothing catches.
@@ -15,8 +23,9 @@
 
 ## Keep models small
 - Use 2 callers, small value sets, and guards such as if (version >= 2) return; or [Range] on fields so the state space stays finite.
-- Supported: int, bool, enums, fixed-size arrays; if/else, return, bounded while/for, try/catch/finally, throw; lock, Interlocked, SemaphoreSlim; bounded channels; Task.WhenAll of model methods; private helpers.
-- Not yet: catch filters, exception objects, recursion, unbounded channels, WhenAll results or task lists, WhenAny, Task.Run, collections, strings, floats.
+- Supported: int, bool, string, enums, fixed-size arrays, the collections above; if/else, return, bounded while/for, foreach, try/catch/finally, throw; lock, Interlocked, SemaphoreSlim; bounded channels; Task.WhenAll and Task.WhenAny; private helpers.
+- Not yet: catch filters, exception objects, recursion, break/continue, unbounded channels, WhenAll results, task lists built at run time, Task.Run, TaskCompletionSource, collections of collections, string building, floats.
+- If a search runs on and on, an int field is probably growing without end; cstla names it. Give it [Range(min, max)].
 
 ## Read a failure
 - Each numbered step is one atomic action: "caller N Method() starts", "resumes after `await X`", or a synchronous method. Lines under it show where the caller now waits and which fields changed.
