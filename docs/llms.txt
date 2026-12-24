@@ -21,6 +21,12 @@
 - Interleaving: AtAwait (default, callers switch only at await) or Interleave.AtSharedAccess (every field access is a step; count++ is two steps; lock, Interlocked, SemaphoreSlim matter).
 - Fairness: steps after the first await of a started call are weakly fair; mark a method [Fair] if it must keep getting called.
 
+## Check a real class (preview, 0.4)
+- dotnet tla check <File.cs|folder|.csproj> --class Name checks a class from the user's code as it is, with no model. Add --threads for thread-pool or server code (callers also switch after statements that touch a field). Source is parsed only; nothing is built or run.
+- With no rules it checks .NET's own exceptions that nothing catches, SemaphoreSlim released past its maximum, stuck callers, and Debug.Assert. Exceptions the class throws itself, and cancels that reach the caller, are taken as intended.
+- Code outside the class is made up: two values per unknown type, both bools, ints 0..1, strings "a"/"b"; awaiting an outside call lets other callers run. The report lists every made-up value, bound and skipped method; a failure that rests on a made-up value says so, and a pass says what it does not cover. Tell the user both.
+- Methods it cannot read are skipped and listed (TaskCompletionSource, stored tasks, run-time semaphores, among others). For those, write a model instead.
+
 ## Keep models small
 - Use 2 callers, small value sets, and guards such as if (version >= 2) return; or [Range] on fields so the state space stays finite.
 - Supported: int, bool, string, enums, fixed-size arrays, the collections above; if/else, return, bounded while/for, foreach, try/catch/finally, throw; lock, Interlocked, SemaphoreSlim; bounded channels; Task.WhenAll and Task.WhenAny; private helpers.

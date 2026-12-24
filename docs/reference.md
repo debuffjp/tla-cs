@@ -96,12 +96,56 @@ of a call must always be able to continue. If every such caller is waiting and n
 which callers are stuck and where. Keep in mind that `Callers` is the number of calls in flight: if all of them
 can block, the model may report a hang that more callers would avoid.
 
+## Checking a class as it is (preview)
+
+`dotnet tla check <files|folder|.csproj> --class Name` reads a class from your own code and checks it with no
+model file. cstla parses the source with Roslyn only: it does not restore packages, build the project or run
+anything in it. Compile errors from types in other projects are tolerated.
+
+What is checked:
+
+- Every public or internal instance method with a body (in a static class, its static methods), with two
+  callers at a time (`--callers n`), or only the methods named in `--methods a,b`.
+- With no rules from you: an exception nothing catches when .NET itself throws it (a missing key, a duplicate
+  `Add`, an index out of range, an empty `Dequeue`, a collection changed during `foreach`), a `SemaphoreSlim`
+  released past its maximum, and callers that can never continue. `Debug.Assert` in the class is a rule too.
+- Exceptions the class throws itself (`throw new ...`) are taken as intended, and so is a cancelled wait that
+  reaches the caller. How the class catches a cancel is still checked.
+
+What cstla makes up, and lists in the report:
+
+- Types it cannot see take one of two values each (`AgentId1`, `AgentId2`), or `null`. `bool` values from
+  outside are both, `int` values 0 or 1, strings `"a"` or `"b"`. A property of an outside object (`agent.Id`)
+  is made up once per object and stays the same.
+- A call outside the class returns one of those values and has no other effect; awaiting it lets other
+  callers run. Calls whose results feed only logging or messages are passed over.
+- Constructor arguments take one value each (listed); a `foreach` over an outside sequence takes 0 to 2
+  items; recursion is followed 2 levels deep; a loop whose condition is made up runs at most twice in a step.
+- Lambdas passed to calls (other than a collection's own) and local functions are not run; those that use
+  the class are listed under "Not checked".
+- Int fields and int locals kept across an await are explored between -3 and 6; a semaphore with no maximum
+  up to 6 free slots; collections up to 3 items. A call that would go past a bound is not followed further.
+
+A failure that depends on a made-up value ends with a note saying so: check that the value can happen in your
+program before treating it as a bug. A pass lists what it does not cover: failures of outside calls, races
+between threads (unless `--threads`), exceptions the class throws on purpose and the methods it skipped.
+
+`--threads` makes callers interleave after every statement that touches a field, as `Interleave.AtSharedAccess`
+does in a model. Use it for server code that runs on the thread pool. It is slower.
+
+A method cstla cannot read is skipped and listed with the reason; if none can be read, it stops with exit
+150. Not read yet, among others: `TaskCompletionSource`, a `Task` stored and awaited later, `GetOrAdd` with a
+value factory inside an expression, `List.Sort`, semaphores created at run time, and returning a task from a
+method without awaiting it.
+
 ## Commands
 
 ```
 dotnet tla check <Model.cs>      translate, run TLC, print failures as C# calls
 dotnet tla translate <Model.cs>  write Module.tla, Module.cfg and Module.map.json only
 dotnet tla run <Module.tla>      run TLC on an already translated module
+dotnet tla check <File.cs|folder|.csproj> --class <Name> [--threads] [--callers n] [--methods a,b]
+                                 check a class from your own code as it is (see above)
 ```
 
 Options: `--out <dir>` (default `.tla/` next to the model), `--workers <n|auto>`, `--continue` (report every
@@ -125,6 +169,8 @@ exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the mod
 | Wallet / WalletFixed | Overdraft across two awaited helper methods; fixed by a re-check that throws to the caller | Broken / passes |
 | Rewards / RewardsFixed | Coins lost between two `Task.WhenAll` branches, with one caller | Broken / passes |
 | Matchmaker / MatchmakerFixed | Two matchers each take one player and wait forever on a channel; fixed with `TryRead` | Stuck / passes |
+| RealAgentCache / RealAgentCacheFixed | A real class, no model: two callers create the same agent across an await; fixed by a re-check | Broken / passes |
+| RealRateGate / RealRateGateFixed | A real class with `--threads`: a cancel while `WaitAsync` waits slips past `catch (TaskCanceledException)` | Broken / passes |
 | AgentRegistry / AgentRegistryFixed | A duplicate `Dictionary.Add` after an await; fixed with `TryAdd` | Broken / passes |
 | JobQueue / JobQueueFixed | An empty `Queue.Dequeue` after an await; fixed with `TryDequeue` | Broken / passes |
 | Notifier / NotifierFixed | A list changed during an await inside `foreach`; fixed by looping over a copy | Broken / passes |

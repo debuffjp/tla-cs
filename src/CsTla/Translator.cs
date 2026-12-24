@@ -263,7 +263,7 @@ public sealed partial class Translator
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = new TlaType(TypeKind.Seq, Elem: elem, Length: cap), Kind = VarKind.Channel, Init = "<<>>", Comment = $"Channel {f.Name}: the queued items, at most {cap}" });
                     return;
                 }
-                if (t.SpecialType == SpecialType.System_Object)
+                if (t.SpecialType == SpecialType.System_Object || _real && t.Name == "Lock")
                 {
                     // A lock object. Under AtAwait a lock body runs inside one step anyway, so it needs no variable.
                     if (_spec.SharedAccess)

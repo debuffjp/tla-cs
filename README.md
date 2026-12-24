@@ -7,7 +7,7 @@ wrote, it prints it as a list of C# calls.
 You don't need to know TLA+. cstla uses the TLA+ model checker (TLC) to do the search and keeps the
 generated spec next to your file in case you want to read it.
 
-Status: early (0.3). It handles a deliberately small part of C#, listed below.
+Status: early (0.4). It handles a deliberately small part of C#, listed below.
 
 ## The kind of bug it finds
 
@@ -89,6 +89,44 @@ dotnet tla check samples/GameShop/Shop.Model.cs
 `dotnet tla check` exits with 0 when every check passes, 12 when an invariant breaks and 13 when a liveness
 property breaks, so it can run in CI.
 
+## Checking a class as it is (preview)
+
+New in 0.4: point cstla at a class in your own code, with no model file.
+
+```
+dotnet tla check src/AgentCache.cs --class AgentCache
+dotnet tla check MyServer.csproj --class RateGate --threads
+```
+
+cstla only parses the source. It does not restore packages, build your project or run anything in it. With
+no rules from you, it checks for an exception that .NET throws and nothing catches (a missing key, a
+duplicate `Add`, a collection changed during `foreach`), a `SemaphoreSlim` released past its maximum, and
+callers that can never continue. A `Debug.Assert` in the class counts as a rule too.
+
+Code outside the class, such as services, loggers, HTTP and databases, is made up. An outside call returns
+one of a few values of its type, and awaiting it lets other callers run. The report lists every made-up
+value, every bound, every method it skipped, and any lambda or local function of the class that it doesn't run. A failure that rests on a made-up value says so, because that
+value might never happen in your program. A pass lists what it does not cover. `--threads` is for server
+code: callers can also switch after any statement that touches a field, not only at an `await`.
+
+We tried it on 22 async classes from open-source projects, 8 from our own bug hunt and 14 from a GitHub
+search. Here is how far it gets today:
+
+- **Reads:** 16 of the 22 classes, and 50 of the 85 public methods in those 16. The rest are skipped and
+  named in the report, mostly for `TaskCompletionSource`, tasks stored and awaited later, and
+  semaphores created at run time.
+- **Finds:** both known crash bugs in the set, straight from the real files. One is a duplicate
+  `Dictionary.Add` across an await in an agent runtime (14 seconds). The other is a semaphore released past
+  its maximum in a rate limiter (about 4 minutes, with `--threads`).
+- **Also reports:** with `--threads`, a check-then-`Add` on a plain `Dictionary` in the same agent runtime.
+  That is a real race, but only if two threads add subscriptions at once.
+- **False alarms:** none in either mode.
+- **Misses:** four smaller known issues. Two are wrong values rather than crashes, which need a rule you
+  write. Two sit in code it doesn't run: a local function and a skipped method.
+
+So a pass from this mode means "nothing found in the methods it read". For the parts it skips, or for a rule
+of your own, write a model as below.
+
 ## Writing a model
 
 A model is a C# file with one class marked `[TlaModel]`. Copy in only the state and logic that matter, and
@@ -143,6 +181,8 @@ Each bug in `samples/` has a fixed version next to it that passes:
 | PaymentTimeout | `Task.WhenAny` times out, but the charge still goes through afterwards |
 | ReportCache | A timed-out `WaitAsync` releases a slot it never took |
 | Downloads | `catch (TaskCanceledException)` misses a cancel that lands while `WaitAsync` waits |
+| RealAgentCache | A real class, no model: two callers create the same agent across an await |
+| RealRateGate | A real class, with `--threads`: a cancel while waiting releases the gate twice |
 
 ## How it relates to tla-ts
 

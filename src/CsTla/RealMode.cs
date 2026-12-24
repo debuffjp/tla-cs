@@ -129,6 +129,27 @@ public sealed partial class Translator
 
     static ITypeSymbol? TypeOfSymbolRaw(ISymbol s) => s switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
 
+    /// <summary>
+    /// Code of the class that cstla never runs: lambdas passed to calls (other than a collection's own) and local
+    /// functions, when they use the class's fields or methods. The report lists them, so a pass is not read as covering them.
+    /// </summary>
+    void NoteUnchecked()
+    {
+        bool UsesClass(SyntaxNode n) => n.DescendantNodes().OfType<SimpleNameSyntax>().Any(x =>
+            Sem.GetSymbolInfo(x).Symbol is { } sym && SymbolEqualityComparer.Default.Equals(sym.ContainingType, _type) && sym is IFieldSymbol or IMethodSymbol or IPropertySymbol);
+        foreach (var m in _l.ModelClass.Members.OfType<MethodDeclarationSyntax>())
+        {
+            foreach (var fn in m.DescendantNodes().OfType<AnonymousFunctionExpressionSyntax>())
+            {
+                if (fn.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax inv } }) continue;
+                if (inv.Expression is MemberAccessExpressionSyntax ma && CollOf(ma.Expression) is not null) continue;
+                if (UsesClass(fn)) Note("lambdas", $"the lambda passed to `{Short(inv.Expression)}` in {m.Identifier.Text} (line {Line(fn)})");
+            }
+            foreach (var lf in m.DescendantNodes().OfType<LocalFunctionStatementSyntax>())
+                if (UsesClass(lf)) Note("lambdas", $"the local function {lf.Identifier.Text} in {m.Identifier.Text} (line {Line(lf)})");
+        }
+    }
+
     static bool IsCancel(ITypeSymbol t) => t.Name is "OperationCanceledException" or "TaskCanceledException";
 
     void Note(string kind, string text)
@@ -576,7 +597,7 @@ public sealed partial class Translator
         var t = f.Type;
         // A static class keeps its state in static fields, so those are tracked like instance fields elsewhere.
         if (f.IsStatic && !_type.IsStatic && !f.IsConst) { _outsideFields.Add(f); Note("fields", $"{f.Name} (static)"); return true; }
-        if (t.SpecialType == SpecialType.System_Object || t.Name == "Lock") return true;
+        if (t.SpecialType == SpecialType.System_Object || t.Name == "Lock") return false;
         if (t.Name is "SemaphoreSlim" || CollOf(t) is not null) return false;
         if (IsTaskType(t)) { OutsideField(f, TypeName(t)); return true; }
         if (t is INamedTypeSymbol { Name: "Channel" }) return false;
@@ -683,6 +704,8 @@ public sealed partial class Translator
         if (ignored.Count > 0) r.Add($"  Ignored calls outside the class: {string.Join(", ", ignored.Take(6).Select(x => "`" + x + "`"))}{(ignored.Count > 6 ? $" and {ignored.Count - 6} more" : "")}.");
         var writes = _notes.Where(n => n.Kind == "writes").Select(n => n.Text).ToList();
         if (writes.Count > 0) r.Add($"  Ignored writes outside the class: {string.Join(", ", writes.Take(6).Select(x => "`" + x + "`"))}{(writes.Count > 6 ? $" and {writes.Count - 6} more" : "")}.");
+        NoteUnchecked();
+        Section("Not checked: code of the class inside lambdas and local functions:", "lambdas");
         Section("Bounds:", "bounds");
         r.Add("  Checks: exceptions .NET itself throws (a missing key, a duplicate Add, a collection changed during foreach, a cancelled wait),");
         r.Add("  a semaphore released past its maximum, callers that can never continue, and Debug.Assert.");
@@ -693,5 +716,6 @@ public sealed partial class Translator
             ? "races inside a single statement, and outside objects shared between threads"
             : "races between threads: calls interleave only at awaits (use --threads for server code)");
         if (_notes.Any(n => n.Kind == "skipped")) _spec.NotCovered.Add("the skipped methods");
+        if (_notes.Any(n => n.Kind == "lambdas")) _spec.NotCovered.Add("code inside the lambdas and local functions listed above");
     }
 }

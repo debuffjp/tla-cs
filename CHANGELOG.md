@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Preview: `dotnet tla check <files|folder|.csproj> --class Name` checks a class from your own code as it
+  is, with no model file. The source is parsed only. Code outside the class is made up within small bounds,
+  and the report lists every made-up value, bound and skipped method. A failure that rests on a made-up value
+  says so, and a pass says what it does not cover. `--threads` interleaves at field access for server code.
+  Tried on 22 classes from open-source projects; the numbers are in the README.
+- In a model, `return await X;` now works inside an awaited helper method.
+- A fault in the generated TLA+ that TLC hits while running is reported as a cstla bug with TLC's reason,
+  instead of a trace that says nothing.
+- `check.sh` always does a full build, and deletes the old build first, so a stale build is never tested.
+- Four new samples: two real classes, each with a fixed version.
+
 ## 0.3.0
 
 - `List`, `Queue`, `HashSet`, `Dictionary` and `ConcurrentDictionary` fields and locals, each with a size

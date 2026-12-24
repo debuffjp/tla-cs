@@ -5,6 +5,10 @@ description: Use when asked to check async or concurrent C# for races, double-sp
 
 # Checking C# concurrency with cstla
 
+0. Try the class as it is first: `dotnet tla check <File.cs|.csproj> --class Name` (add `--threads` for
+   server or thread-pool code). Read the report: it lists made-up values, bounds and skipped methods. If a
+   failure rests on a made-up value, check in the real code that the value can happen before calling it a bug.
+   If the methods that matter were skipped, or you need a rule of your own, write a model as below.
 1. Find the shared state and the operations that touch it. Write a separate `Name.Model.cs`
    with a `[TlaModel(Callers = 2)]` class: copy only the fields and the logic that matter.
 2. Replace outside calls (database, HTTP, file) with private `[Stub]` methods. Give a stub that returns a
