@@ -169,8 +169,8 @@ exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the mod
 | Wallet / WalletFixed | Overdraft across two awaited helper methods; fixed by a re-check that throws to the caller | Broken / passes |
 | Rewards / RewardsFixed | Coins lost between two `Task.WhenAll` branches, with one caller | Broken / passes |
 | Matchmaker / MatchmakerFixed | Two matchers each take one player and wait forever on a channel; fixed with `TryRead` | Stuck / passes |
-| RealAgentCache / RealAgentCacheFixed | A real class, no model: two callers create the same agent across an await; fixed by a re-check | Broken / passes |
-| RealRateGate / RealRateGateFixed | A real class with `--threads`: a cancel while `WaitAsync` waits slips past `catch (TaskCanceledException)` | Broken / passes |
+| RealAgentCache / RealAgentCacheFixed | An ordinary class with no model attributes: two callers create the same agent across an await; fixed by a re-check | Broken / passes |
+| RealRateGate / RealRateGateFixed | An ordinary class with no model attributes, checked with `--threads`: a cancel while `WaitAsync` waits slips past `catch (TaskCanceledException)` | Broken / passes |
 | AgentRegistry / AgentRegistryFixed | A duplicate `Dictionary.Add` after an await; fixed with `TryAdd` | Broken / passes |
 | JobQueue / JobQueueFixed | An empty `Queue.Dequeue` after an await; fixed with `TryDequeue` | Broken / passes |
 | Notifier / NotifierFixed | A list changed during an await inside `foreach`; fixed by looping over a copy | Broken / passes |

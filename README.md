@@ -181,8 +181,8 @@ Each bug in `samples/` has a fixed version next to it that passes:
 | PaymentTimeout | `Task.WhenAny` times out, but the charge still goes through afterwards |
 | ReportCache | A timed-out `WaitAsync` releases a slot it never took |
 | Downloads | `catch (TaskCanceledException)` misses a cancel that lands while `WaitAsync` waits |
-| RealAgentCache | A real class, no model: two callers create the same agent across an await |
-| RealRateGate | A real class, with `--threads`: a cancel while waiting releases the gate twice |
+| RealAgentCache | An ordinary class with no model attributes: two callers create the same agent across an await |
+| RealRateGate | An ordinary class with no model attributes, checked with `--threads`: a cancel while waiting releases the gate twice |
 
 ## How it relates to tla-ts
 

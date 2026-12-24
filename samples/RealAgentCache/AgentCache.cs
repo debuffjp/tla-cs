@@ -1,4 +1,4 @@
-// A real class, checked as it is with: dotnet tla check AgentCache.cs --class AgentCache
+// An ordinary class with no model attributes, checked as it is with: dotnet tla check AgentCache.cs --class AgentCache
 // IAgent and IAgentFactory live in another project; cstla makes up their values.
 using System.Collections.Generic;
 using System.Threading.Tasks;

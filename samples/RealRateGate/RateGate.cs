@@ -1,4 +1,4 @@
-// A real class, checked with: dotnet tla check RateGate.cs --class RateGate --threads
+// An ordinary class with no model attributes, checked with: dotnet tla check RateGate.cs --class RateGate --threads
 // ILimiter lives in another project; cstla makes up what it returns.
 using System;
 using System.Threading;

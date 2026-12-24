@@ -11,7 +11,7 @@
 - A fault in the generated TLA+ that TLC hits while running is reported as a cstla bug with TLC's reason,
   instead of a trace that says nothing.
 - `check.sh` always does a full build, and deletes the old build first, so a stale build is never tested.
-- Four new samples: two real classes, each with a fixed version.
+- Four new samples: two ordinary classes with no model attributes, each with a fixed version.
 
 ## 0.3.0
 
