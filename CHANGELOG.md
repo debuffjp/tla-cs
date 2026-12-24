@@ -9,6 +9,8 @@
   a TLC `SYMMETRY` set. On the samples at four callers it explores 2 to 17 times fewer states with the same
   verdicts; the table is in `docs/reference.md`. It is refused with `[Eventually]` or `[LeadsTo]`, where
   symmetry can hide a failure. Off by default.
+- The emitted `.tla`, `.cfg` and `.map.json` files have `\n` line endings on every platform, and `check.sh`
+  runs on Windows (Git Bash), whichever line endings the checkout has. Before 0.5 it failed there.
 - Three new samples: `SymmetricShop`, `SymmetricCounterLock` and `UnsupportedSymmetricLiveness`.
 
 ## 0.4.0

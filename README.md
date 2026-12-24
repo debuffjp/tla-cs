@@ -200,7 +200,8 @@ per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). tla-c
 `./check.sh` is the only test entry point, and it skips work whose inputs have not changed. It rebuilds when
 `src/` changes, re-translates a sample when `src/` or the sample changes (diffing against the golden `.tla`
 in `samples/<name>/expected/`), and re-runs TLC only when the emitted TLA+, the expectation or the TLC jar
-changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+. CI runs the same script and
+changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+. It needs Bash, so on Windows
+run it from Git Bash (from 0.5). CI runs the same script and
 keeps its stamps between runs; [CHANGELOG.md](https://github.com/debuffjp/tla-cs/blob/main/CHANGELOG.md) lists what changed in each version.
 
 ## Licence

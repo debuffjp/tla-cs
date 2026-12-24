@@ -26,6 +26,7 @@ hash_files() { # hash the contents and names of the given files/dirs
   find "$@" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.tla' -o -name '*.cfg' -o -name '*.json' -o -name '*.txt' -o -name 'args' -o -name 'class' \) \
     -not -path '*/bin/*' -not -path '*/obj/*' -not -path '*/.tla/*' -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
 }
+lf() { tr -d '\r' < "$1"; } # a Windows checkout can give these files CRLF line endings
 stamp_ok() { [[ $ALL -eq 0 && -f "$CACHE/stamps/$1" && "$(cat "$CACHE/stamps/$1")" == "$2" ]]; }
 stamp_set() { echo "$2" > "$CACHE/stamps/$1"; }
 
@@ -54,12 +55,12 @@ for dir in samples/*/; do
   cls=()
   if [[ -z "$model" && -f "$dir/class" ]]; then
     model=$(ls "$dir"*.cs | head -1)
-    read -r -a cls < "$dir/class"
+    read -r -a cls < <(lf "$dir/class")
     cls=(--class "${cls[@]}")
   fi
   [[ -n "$model" ]] || continue
   out="$CACHE/out/$name"
-  extra=$( [[ -f "$dir/args" ]] && cat "$dir/args" || true )
+  extra=$( [[ -f "$dir/args" ]] && lf "$dir/args" || true )
 
   # ---- translate (golden files)
   emit_key="$SRC_HASH-$(hash_files "$dir")"
@@ -70,7 +71,7 @@ for dir in samples/*/; do
     rm -rf "$out"; mkdir -p "$out"
     if ! dotnet "$DLL" translate "$model" "${cls[@]}" --out "$out" > "$out/translate.log" 2>&1; then
       if [[ -f "$dir/expect.txt" ]] && grep -q '^exit 150' "$dir/expect.txt"; then
-        if missing=$(grep -v '^exit ' "$dir/expect.txt" | while IFS= read -r line; do grep -qF -- "$line" "$out/translate.log" || echo "$line"; done) && [[ -z "$missing" ]]; then
+        if missing=$(lf "$dir/expect.txt" | grep -v '^exit ' | while IFS= read -r line; do grep -qF -- "$line" "$out/translate.log" || echo "$line"; done) && [[ -z "$missing" ]]; then
           echo "ok    $name: translation error as expected"; stamp_set "$name.emit" "$emit_key"; stamp_set "$name.check" "expected-error"; continue
         fi
       fi
@@ -80,7 +81,7 @@ for dir in samples/*/; do
     golden="$dir/expected/$(basename "$(ls "$out"/*.tla)")"
     if [[ $ACCEPT -eq 1 || ! -f "$golden" ]]; then
       cp "$out"/*.tla "$golden"; echo "wrote $golden"
-    elif ! diff -u "$golden" "$out"/*.tla > "$out/diff.log"; then
+    elif ! diff -u --strip-trailing-cr "$golden" "$out"/*.tla > "$out/diff.log"; then
       echo "FAIL  $name: emitted TLA+ differs from $golden (./check.sh --accept $name to take it)"; cat "$out/diff.log"; failed=$((failed+1)); continue
     fi
     emit_key="$SRC_HASH-$(hash_files "$dir")"   # the golden may have just been written
@@ -100,13 +101,13 @@ for dir in samples/*/; do
   dotnet "$DLL" run "$tla" --jar "$JAR" $extra > "$out/check.log" 2>&1
   code=$?
   set -e
-  want_exit=$(grep '^exit ' "$dir/expect.txt" | cut -d' ' -f2)
+  want_exit=$(lf "$dir/expect.txt" | grep '^exit ' | cut -d' ' -f2)
   ok=1
   [[ "$code" == "$want_exit" ]] || { echo "FAIL  $name: exit $code, expected $want_exit"; ok=0; }
   while IFS= read -r line; do
     [[ "$line" == exit* || -z "$line" ]] && continue
     grep -qF -- "$line" "$out/check.log" || { echo "FAIL  $name: missing \"$line\""; ok=0; }
-  done < "$dir/expect.txt"
+  done < <(lf "$dir/expect.txt")
   if [[ $ok -eq 1 ]]; then echo "ok    $name: $(grep -m1 -E 'is broken|All checks passed|failed after|^Exception' "$out/check.log")"; stamp_set "$name.check" "$check_key"
   else cat "$out/check.log"; failed=$((failed+1)); fi
 done

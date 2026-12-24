@@ -125,6 +125,8 @@ static class Cli
 
     static void WriteIfChanged(string path, string content)
     {
+        // The same bytes on every platform, so a golden file made on Windows matches one made on Linux.
+        content = content.ReplaceLineEndings("\n");
         if (File.Exists(path) && File.ReadAllText(path) == content) return;
         File.WriteAllText(path, content);
     }
