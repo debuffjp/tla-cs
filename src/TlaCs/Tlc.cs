@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -179,12 +180,58 @@ public static class TlcRunner
             explicitPath,
             Environment.GetEnvironmentVariable("TLA_CS_TLC_JAR"),
             Path.Combine(AppContext.BaseDirectory, "tla2tools.jar"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tla-cs", "tla2tools.jar"),
+            HomeJar,
         };
         // Walk up from the current directory looking for tools/tla2tools.jar (handy inside the repo).
         for (var d = new DirectoryInfo(Directory.GetCurrentDirectory()); d is not null; d = d.Parent)
             candidates.Add(Path.Combine(d.FullName, "tools", "tla2tools.jar"));
         return candidates.FirstOrDefault(c => !string.IsNullOrEmpty(c) && File.Exists(c));
+    }
+
+    public const string JarVersion = "1.8.0";
+    public const string JarUrl = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
+    public const string JarSha256 = "146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89";
+
+    public static string HomeJar => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tla-cs", "tla2tools.jar");
+
+    /// <summary>
+    /// Downloads the pinned TLC jar to ~/.tla-cs/ and returns its path, or returns an error. The file is checked
+    /// against JarSha256 before it gets its final name, so a partial or changed download is never run.
+    /// </summary>
+    public static (string? Path, string? Error) DownloadJar()
+    {
+        var target = HomeJar;
+        var part = target + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            string hash;
+            using (var from = http.GetStreamAsync(JarUrl).GetAwaiter().GetResult())
+            using (var to = File.Create(part))
+            using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                var buffer = new byte[81920];
+                for (int n; (n = from.Read(buffer, 0, buffer.Length)) > 0;)
+                {
+                    sha.AppendData(buffer, 0, n);
+                    to.Write(buffer, 0, n);
+                }
+                hash = Convert.ToHexStringLower(sha.GetHashAndReset());
+            }
+            if (hash != JarSha256)
+                return (null, $"The file at {JarUrl} is not the TLC {JarVersion} jar this version of tla-cs was tested with (SHA-256 {hash}, expected {JarSha256}), so it was not kept. Update tla-cs, or download a jar you trust and pass --jar or set TLA_CS_TLC_JAR.");
+            File.Move(part, target, overwrite: true);
+            return (target, null);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or UnauthorizedAccessException or TaskCanceledException)
+        {
+            return (null, $"tla2tools.jar could not be downloaded from {JarUrl} ({e.Message}). Download it yourself and put it in ~/.tla-cs/, or pass --jar or set TLA_CS_TLC_JAR.");
+        }
+        finally
+        {
+            try { File.Delete(part); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     static readonly Regex Progress = new(@"([\d,]+) distinct states found");

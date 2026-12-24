@@ -151,6 +151,10 @@ dotnet tla check <File.cs|folder|.csproj> --class <Name> [--threads] [--callers 
 Options: `--out <dir>` (default `.tla/` next to the model), `--workers <n|auto>`, `--continue` (report every
 broken check), `--jar <path>`, `--verbose`. Without `--jar`, tla-cs looks for `tla2tools.jar` in
 `$TLA_CS_TLC_JAR`, next to the tool, in `~/.tla-cs/`, then in a `tools/` folder above the current folder.
+From 0.5, when none of those has a jar, tla-cs downloads TLC 1.8.0 from the TLA+ project's GitHub releases to
+`~/.tla-cs/tla2tools.jar` and uses it. The download is kept only if its SHA-256 matches the one built into
+tla-cs; if it does not match, or the download fails, tla-cs stops with exit 3 and says why. Before 0.5 a
+missing jar was always exit 3.
 
 Exit codes: 0 passed; 12 an invariant broke, including stuck callers, a failed `Debug.Assert` and an
 exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the model could not be translated;

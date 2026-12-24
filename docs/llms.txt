@@ -3,7 +3,7 @@
 > tla-cs model-checks async C#: it splits each async method at its awaits, writes TLA+, runs TLC and prints failures as C# calls.
 
 ## Install
-- dotnet tool install -g TlaCs.Tool, then put tla2tools.jar (github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar) in ~/.tla-cs/. Needs the .NET 10 SDK and Java 11+.
+- dotnet tool install -g TlaCs.Tool. Needs the .NET 10 SDK and Java 11+. From 0.5 the first check downloads tla2tools.jar (TLC 1.8.0) to ~/.tla-cs/ and verifies its SHA-256; before 0.5, put the jar (github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar) there yourself. --jar or TLA_CS_TLC_JAR names another jar.
 - From source: git clone https://github.com/debuffjp/tla-cs, run ./pack.sh, then dotnet tool install -g TlaCs.Tool --add-source ./local-feed.
 
 ## Use it

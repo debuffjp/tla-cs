@@ -7,7 +7,7 @@ wrote, it prints it as a list of C# calls.
 You don't need to know TLA+. tla-cs uses the TLA+ model checker (TLC) to do the search and keeps the
 generated spec next to your file in case you want to read it.
 
-Status: early (0.4). It handles a deliberately small part of C#, listed below.
+Status: early (0.5). It handles a deliberately small part of C#, listed below.
 
 ## The kind of bug it finds
 
@@ -65,15 +65,16 @@ pass the gold check before either takes the gold. No threads are involved: an `a
 
 ## Try it
 
-You need the .NET 10 SDK and Java 11 or newer. Install the tool and the TLA+ checker it runs:
+You need the .NET 10 SDK and Java 11 or newer. Install the tool:
 
 ```
 dotnet tool install -g TlaCs.Tool
-mkdir -p ~/.tla-cs
-curl -L -o ~/.tla-cs/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
 ```
 
-Save the shop above as `Shop.Model.cs` and run `dotnet tla check Shop.Model.cs`. If `dotnet tla` is not
+Save the shop above as `Shop.Model.cs` and run `dotnet tla check Shop.Model.cs`. The first run downloads the
+TLA+ checker (`tla2tools.jar`, TLC 1.8.0, 4.5 MB) from the TLA+ project's GitHub releases into `~/.tla-cs/`
+and checks its SHA-256 before using it. Before 0.5 you had to download the jar yourself; a jar you put there,
+pass with `--jar` or name in `TLA_CS_TLC_JAR` is still used first, and then nothing is downloaded. If `dotnet tla` is not
 found, add `~/.dotnet/tools` to your `PATH`. A model compiles on its own; for attributes in your editor, add
 the `TlaCs.Annotations` package to a project.
 

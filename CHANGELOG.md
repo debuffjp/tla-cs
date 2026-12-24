@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- `dotnet tla check` and `run` download TLC 1.8.0 (`tla2tools.jar`) to `~/.tla-cs/` when no jar is found, and
+  keep it only if its SHA-256 matches the one built into tla-cs. A jar from `--jar`, `TLA_CS_TLC_JAR`, next to
+  the tool, `~/.tla-cs/` or a `tools/` folder is still used first. Before 0.5 a missing jar was exit 3.
+
 ## 0.4.0
 
 - Renamed from cstla to tla-cs, after tla-ts. The packages are `TlaCs.Tool` and `TlaCs.Annotations`, the

@@ -7,13 +7,13 @@ rm -rf local-feed && mkdir -p local-feed
 dotnet pack src/TlaCs.Annotations -c Release -o local-feed -nologo -v q
 dotnet pack src/TlaCs -c Release -o local-feed -nologo -v q
 ls local-feed
-TOOLS=$(mktemp -d)
+TOOLS=$(mktemp -d); mkdir "$TOOLS/home"
 dotnet tool install TlaCs.Tool --tool-path "$TOOLS" --add-source ./local-feed --version "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Directory.Build.props)" > /dev/null
 cp samples/GameShop/Shop.Model.cs "$TOOLS/"
 cd "$TOOLS"
 set +e
-JAR_ARG=(); [[ -f "$OLDPWD/tools/tla2tools.jar" ]] && JAR_ARG=(--jar "$OLDPWD/tools/tla2tools.jar")
-PATH="$TOOLS:$PATH" dotnet tla check Shop.Model.cs "${JAR_ARG[@]}" > smoke.log 2>&1
+# No --jar and an empty home folder, so this also checks that the tool can still download the jar it pins.
+HOME="$TOOLS/home" PATH="$TOOLS:$PATH" dotnet tla check Shop.Model.cs > smoke.log 2>&1
 code=$?
 set -e
 cat smoke.log

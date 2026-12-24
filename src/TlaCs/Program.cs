@@ -86,7 +86,8 @@ static class Cli
               --out <dir>       where to write the TLA+ files (default: .tla next to the model)
               --workers <n>     TLC worker threads, or auto (default 1)
               --continue        keep checking after the first failure and report each one
-              --jar <path>      tla2tools.jar to use (default: $TLA_CS_TLC_JAR, next to the tool, ~/.tla-cs, or tools/ above the current folder)
+              --jar <path>      tla2tools.jar to use (default: $TLA_CS_TLC_JAR, next to the tool, ~/.tla-cs, or tools/ above the current folder;
+                                if none is there, TLC is downloaded to ~/.tla-cs once)
               --verbose         print TLC's own output too
 
             exit codes: 0 passed, 11 deadlock, 12 invariant broken, 13 property broken,
@@ -148,8 +149,9 @@ static class Cli
         var jar = TlcRunner.FindJar(o.Jar);
         if (jar is null)
         {
-            Console.Error.WriteLine("tla2tools.jar was not found. Download it from the TLA+ project's releases (github.com/tlaplus/tlaplus/releases) and put it in ~/.tla-cs/, or pass --jar or set TLA_CS_TLC_JAR.");
-            return NoChecker;
+            Console.Error.WriteLine($"tla2tools.jar was not found; downloading TLC {TlcRunner.JarVersion} to {TlcRunner.HomeJar} (once)");
+            (jar, var error) = TlcRunner.DownloadJar();
+            if (jar is null) { Console.Error.WriteLine(error); return NoChecker; }
         }
         jar = Path.GetFullPath(jar);
         var sw = System.Diagnostics.Stopwatch.StartNew();

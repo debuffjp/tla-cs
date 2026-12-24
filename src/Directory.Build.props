@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>Greg Hodson</Authors>
     <Copyright>Copyright (c) 2026 Greg Hodson</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
