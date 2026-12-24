@@ -12,56 +12,54 @@ Status: early (0.5). It handles a deliberately small part of C#, listed below.
 ## The kind of bug it finds
 
 ```csharp
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using TlaCs;
 
-[TlaModel(Callers = 2)]                        // two purchases can be in flight at once
-public class Shop
+[TlaModel(Callers = 2)]                        // two messages can be in flight at once
+public class AgentRegistry
 {
-    int gold = 10;
-    int itemsOwned;
+    readonly Dictionary<string, int> agents = new();
 
-    public async Task BuyAsync([Values(4, 6)] int price)
+    public async Task SendAsync([Values("writer", "editor")] string agentId)
     {
-        if (gold < price) return;
-        bool reserved = await ReserveItemAsync();   // another purchase can run here
-        if (!reserved) return;
-        gold -= price;
-        itemsOwned++;
+        if (!agents.ContainsKey(agentId))
+        {
+            var agent = await CreateAgentAsync(agentId);   // another message can run here
+            agents.Add(agentId, agent);
+        }
     }
 
-    [Invariant] bool NeverNegative() => gold >= 0;
-
-    [Stub] Task<bool> ReserveItemAsync() => Task.FromResult(true);   // stands in for the inventory service
+    [Stub, Values(1)] Task<int> CreateAgentAsync(string agentId) => Task.FromResult(1);   // stands in for the real call
 }
 ```
 
 ```
-$ dotnet tla check Shop.Model.cs
-Shop.Model.cs: 4 variables, 2 actions, 1 invariant, 0 properties -> .tla/Shop.tla
+$ dotnet tla check AgentRegistry.Model.cs
+AgentRegistry.Model.cs: 4 variables, 2 actions, 1 invariant, 0 properties -> .tla/AgentRegistry.tla
 
-Invariant NeverNegative is broken (Shop.Model.cs:21) after 4 steps:
+Exception: ArgumentException from `agents.Add(agentId, agent)` at AgentRegistry.Model.cs:15 was not caught after 4 steps:
 
-     start      gold = 10, itemsOwned = 0
-   1  caller 1   BuyAsync(6) starts                                             Shop.Model.cs:12
-                 waits at `await ReserveItemAsync()` (line 15)
-   2  caller 2   BuyAsync(6) starts                                             Shop.Model.cs:12
-                 waits at `await ReserveItemAsync()` (line 15)
-   3  caller 1   BuyAsync resumes after `await ReserveItemAsync()`, gets true   Shop.Model.cs:15
+     start      agents = {}, failure = none
+   1  caller 1   SendAsync(writer) starts                                       AgentRegistry.Model.cs:10
+                 waits at `await CreateAgentAsync(agentId)` (line 14)
+   2  caller 2   SendAsync(writer) starts                                       AgentRegistry.Model.cs:10
+                 waits at `await CreateAgentAsync(agentId)` (line 14)
+   3  caller 1   SendAsync resumes after `await CreateAgentAsync(agentId)`, gets 1  AgentRegistry.Model.cs:14
                  returns
-                 gold 10 -> 4, itemsOwned 0 -> 1
-   4  caller 2   BuyAsync resumes after `await ReserveItemAsync()`, gets true   Shop.Model.cs:15
+                 agents {} -> { ["writer"] = 1 }
+   4  caller 2   SendAsync resumes after `await CreateAgentAsync(agentId)`, gets 1  AgentRegistry.Model.cs:14
                  returns
-                 gold 4 -> -2, itemsOwned 1 -> 2
-     end        gold = -2, itemsOwned = 2
+                 failure none -> ArgumentException from `agents.Add(agentId, agent)` at AgentRegistry.Model.cs:15 was not caught
+     end        agents = { ["writer"] = 1 }, failure = ArgumentException from `agents.Add(agentId, agent)` at AgentRegistry.Model.cs:15 was not caught
 
-(28 distinct states explored in 0.9s; TLA+ in .tla/Shop.tla)
+(23 distinct states explored in 1.9s; TLA+ in .tla/AgentRegistry.tla)
 ```
 
-Each numbered step runs without interruption; other calls can only run between steps. Here both purchases
-pass the gold check before either takes the gold. No threads are involved: an `await` is enough. Checking
-`gold` again after the await, in the same step that takes it, fixes it, and tla-cs then reports
-`All checks passed` (`samples/GameShopFixed`).
+Each numbered step runs without interruption; other calls can only run between steps. Here both messages
+find the agent missing before either adds it, so the second `Add` throws. No threads are involved: an `await`
+is enough. Changing `Add` to `TryAdd` fixes it, and tla-cs then reports `All checks passed`
+(`samples/AgentRegistryFixed`).
 
 ## Try it
 
@@ -71,7 +69,7 @@ You need the .NET 10 SDK and Java 11 or newer. Install the tool:
 dotnet tool install -g TlaCs.Tool
 ```
 
-Save the shop above as `Shop.Model.cs` and run `dotnet tla check Shop.Model.cs`. The first run downloads the
+Save the class above as `AgentRegistry.Model.cs` and run `dotnet tla check AgentRegistry.Model.cs`. The first run downloads the
 TLA+ checker (`tla2tools.jar`, TLC 1.8.0, 4.5 MB) from the TLA+ project's GitHub releases into `~/.tla-cs/`
 and checks its SHA-256 before using it. Before 0.5 you had to download the jar yourself; a jar you put there,
 pass with `--jar` or name in `TLA_CS_TLC_JAR` is still used first, and then nothing is downloaded. If `dotnet tla` is not
@@ -84,7 +82,7 @@ To build from source instead:
 git clone https://github.com/debuffjp/tla-cs && cd tla-cs
 ./pack.sh                                                    # builds the packages into ./local-feed
 dotnet tool install -g TlaCs.Tool --add-source ./local-feed
-dotnet tla check samples/GameShop/Shop.Model.cs
+dotnet tla check samples/AgentRegistry/AgentRegistry.Model.cs
 ```
 
 `dotnet tla check` exits with 0 when every check passes, 12 when an invariant breaks and 13 when a liveness
