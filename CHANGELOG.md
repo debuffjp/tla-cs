@@ -10,10 +10,13 @@
 - `Task.WhenAny` of model methods, `Task.Delay` and task locals started just before it. The other tasks keep
   running after it returns, even after the call ends; awaiting a task rethrows its exception.
 - `Task.WhenAll` takes an inline array of calls.
-- `SemaphoreSlim.WaitAsync` with a timeout (returns false when it gives up) or a `CancellationToken` (throws
-  `TaskCanceledException`). A `SemaphoreSlim(initial, max)` gets a check that no `Release` goes past `max`.
+- `SemaphoreSlim.WaitAsync` with a timeout (returns false when it gives up) or a `CancellationToken`. As
+  measured on .NET 10, a cancel while waiting throws `OperationCanceledException` and a token that was already
+  cancelled throws `TaskCanceledException`, so `catch (TaskCanceledException)` misses the first. A `SemaphoreSlim(initial, max)` gets a check that no `Release` goes past `max`.
 - When a search passes a million states and an int field with no `[Range]` is being added to, cstla names it.
-- Six new samples, each with a fixed version.
+- `foreach` follows .NET 10: removing from a `HashSet` or `Dictionary`, or overwriting a value, does not
+  throw, and a `ConcurrentDictionary` never does.
+- Seven new samples, each with a fixed version.
 
 ## 0.2.0
 

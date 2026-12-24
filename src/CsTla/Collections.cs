@@ -507,7 +507,9 @@ public sealed partial class Translator
     }
 
     /// <summary>One MoveNext of a foreach: checks the collection was not changed, then takes the next item or ends the loop.</summary>
-    sealed record ForEachItem(SyntaxNode Node, string Snap, string Pos, string? Watch, string Mode, string? ElemVar, string? KeyVar, StatementSyntax Body, int Max, string Text) : Item(Node);
+    /// <summary>One MoveNext of a foreach. Live is the collection as it is now (null for a copy); Watch is set when
+    /// changing it makes MoveNext throw (never for ConcurrentDictionary).</summary>
+    sealed record ForEachItem(SyntaxNode Node, string Snap, string Pos, string? Watch, string? Live, string Mode, string? ElemVar, string? KeyVar, StatementSyntax Body, int Max, string Text) : Item(Node);
 
     /// <summary>A variable of the translator's own, kept per caller only when a later step reads it (like a local).</summary>
     string Hidden(MethodCtx ctx, Path p, SyntaxNode node, string what, TlaType t, string csName)
@@ -562,7 +564,8 @@ public sealed partial class Translator
         var type = TypeOfExpr(coll);
         if (type.Kind == TypeKind.Array && FieldVarOf(coll) is null) throw new TranslationException("foreach over an array local is not supported; use a field", source);
         var value = Expr(p, coll, ctx);
-        string? watch = copy ? null : CollVar(ctx, p, coll).Var;
+        string? live = copy ? null : CollVar(ctx, p, coll).Var;
+        string? watch = CollOf(coll) is Coll.ConcurrentDict ? null : live;
         var snap = Hidden(ctx, p, node, "each", type, $"the items of `{coll}` when the foreach began");
         var posType = mode == "seq" ? TlaType.Int : new TlaType(TypeKind.Set, Elem: mode == "set" ? type.Elem : type.Key, Length: type.Length);
         var pos = Hidden(ctx, p, node, mode == "seq" ? "at" : "rest", posType, $"where the foreach over `{coll}` is");
@@ -577,7 +580,7 @@ public sealed partial class Translator
             if (mode == "pairs")
             {
                 keyVar = Hidden(ctx, p, node, "key", type.Key!, $"the key `{fe.Identifier.Text}.Key` of the foreach over `{coll}`");
-                ctx.KvLocals[sym] = (keyVar, snap);
+                ctx.KvLocals[sym] = (keyVar, live ?? snap);
             }
             else elemVar = LocalName(ctx, p, sym, fe);
         }
@@ -591,7 +594,7 @@ public sealed partial class Translator
 
         var text = $"foreach (... in {source})";
         p.AtStart = false;
-        p.Push(new ForEachItem(node, snap, pos, watch, mode, elemVar, keyVar, body, type.Length, text));
+        p.Push(new ForEachItem(node, snap, pos, watch, live, mode, elemVar, keyVar, body, type.Length, text));
         outs.Add(p);
     }
 
@@ -607,7 +610,14 @@ public sealed partial class Translator
             if (_globals.Contains(it.Watch)) p.Touched = true;
             if (w != s)
             {
-                var changed = $"{Tla.Paren(w)} # {Tla.Paren(s)}";
+                // As measured on .NET 10: any change to a List or Queue throws; a HashSet or Dictionary throws only
+                // when an item or key is added (removing one, or overwriting a value, does not).
+                var changed = it.Mode switch
+                {
+                    "seq" => $"{Tla.Paren(w)} # {Tla.Paren(s)}",
+                    "set" => $"~({Tla.Paren(w)} \\subseteq {Tla.Paren(s)})",
+                    _ => $"~(DOMAIN {Tla.Paren(w)} \\subseteq DOMAIN {Tla.Paren(s)})",
+                };
                 var bad = p.Clone();
                 AddCond(bad, changed);
                 bad.AtStart = false;
@@ -620,7 +630,11 @@ public sealed partial class Translator
         bool touched = p.Touched;
         p.AtStart = false;
         var pos = Read(ctx, p, it.Pos);
-        var more = it.Mode == "seq" ? $"{pos} < Len({s})" : $"{Tla.Paren(pos)} # {{}}";
+        // A set or dictionary enumerator skips items removed since the loop began and sees overwritten values.
+        var now = it.Live is not null && it.Mode != "seq" ? Read(ctx, p, it.Live) : s;
+        var left = it.Mode == "seq" || it.Live is null ? pos
+            : it.Mode == "set" ? $"{Tla.Paren(pos)} \\cap {Tla.Paren(now)}" : $"{Tla.Paren(pos)} \\cap DOMAIN {Tla.Paren(now)}";
+        var more = it.Mode == "seq" ? $"{pos} < Len({s})" : $"{Tla.Paren(left)} # {{}}";
         if (it.Mode == "seq") _usesSequences = true;
         // A collection never holds more than its limit, so the loop takes at most that many items.
         if (count <= it.Max)
@@ -635,13 +649,13 @@ public sealed partial class Translator
                     break;
                 default:
                 {
-                    var pick = $"Pick({pos})";
+                    var pick = $"Pick({left})";
                     if (it.Mode is "set" or "keys") m.Env[it.ElemVar!] = pick;
-                    else if (it.Mode == "values") m.Env[it.ElemVar!] = $"{Tla.Paren(s)}[{pick}]";
+                    else if (it.Mode == "values") m.Env[it.ElemVar!] = $"{Tla.Paren(now)}[{pick}]";
                     else
                     {
                         m.Env[it.KeyVar!] = pick;
-                        if (it.ElemVar is not null) m.Env[it.ElemVar] = $"{Tla.Paren(s)}[{pick}]";
+                        if (it.ElemVar is not null) m.Env[it.ElemVar] = $"{Tla.Paren(now)}[{pick}]";
                     }
                     m.Env[it.Pos] = $"{Tla.Paren(pos)} \\ {{{pick}}}";
                     break;

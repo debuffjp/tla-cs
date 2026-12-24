@@ -1,0 +1,2 @@
+exit 12
+OperationCanceledException from `await slots.WaitAsync(ct)`

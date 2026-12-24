@@ -42,6 +42,7 @@ completes. Starting a new call is not fair unless the method has `[Fair]`. Liven
 | `foreach` over a collection, its `Keys` or `Values`, an array field, or a copy (`ToArray()`, `ToList()`) | Yes |
 | `await Task.WhenAny(...)` of model methods, `Task.Delay(n)` and task locals started just before it | Yes; see Task.WhenAny below |
 | `SemaphoreSlim.WaitAsync(timeout)` and `WaitAsync(token)`, `new SemaphoreSlim(initial, max)` | Yes: it can time out or be cancelled; `Release` past `max` is reported |
+| A cancelled `WaitAsync(token)` | `OperationCanceledException` if the cancel lands while it waits, `TaskCanceledException` if the token was already cancelled, as .NET 10 does |
 | Parameters with `[Values]` or `[Range]`; `bool` and enum parameters take every value | Yes |
 | `if`/`else`, `return`, `while` and `for` with a small bound | Yes |
 | `try`/`catch`/`finally`, `throw`, `throw;`, catch by type or base type | Yes |
@@ -65,7 +66,10 @@ past that ends the run with a message naming the field, so a limit that is too s
 states. These throw as they do in .NET: `KeyNotFoundException` for a missing key, `ArgumentException` for a
 duplicate `Dictionary.Add`, `ArgumentOutOfRangeException` for a bad index, `InvalidOperationException` for an
 empty `Dequeue` or `Peek`, and `InvalidOperationException` at the next step of a `foreach` whose collection
-changed, compared by value. A `foreach` over a copy is never checked. `ConcurrentDictionary` methods are
+changed. As in .NET 10, any change to a `List` or `Queue` counts (compared by value, so writing back the same
+value is missed), while a `HashSet` or `Dictionary` throws only when an item or key is added: removing one or
+overwriting a value is allowed, and the loop skips removed items and sees new values. A `ConcurrentDictionary`
+never throws, and a `foreach` over a copy is never checked. `ConcurrentDictionary` methods are
 single steps; `GetOrAdd` takes a value, and `AddOrUpdate` takes lambdas with one expression. A plain
 `Dictionary` written from two threads at once can corrupt itself in .NET; cstla does not model that.
 
@@ -127,4 +131,5 @@ exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the mod
 | Lease / LeaseFixed | Two workers claim a job with a string; fixed by claiming before the await | Broken / passes |
 | PaymentTimeout / PaymentTimeoutFixed | `Task.WhenAny` timeout while the charge keeps running; fixed by awaiting it and refunding | Broken / passes |
 | ReportCache / ReportCacheFixed | A timed-out `WaitAsync` whose `finally` still releases; fixed by checking the result | Broken / passes |
+| Downloads / DownloadsFixed | `catch (TaskCanceledException)` misses a cancel while `WaitAsync` waits; fixed by catching `OperationCanceledException` | Broken / passes |
 | Unsupported, UnsupportedCatchFilter, UnsupportedRecursion, UnsupportedUnboundedChannel, UnsupportedWhenAllResult, UnsupportedStringJoin, UnsupportedTaskRun | The error message for unsupported code | Translation error |

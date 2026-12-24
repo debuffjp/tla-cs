@@ -142,6 +142,7 @@ Each bug in `samples/` has a fixed version next to it that passes:
 | Lease | Two workers both claim a job by writing their name |
 | PaymentTimeout | `Task.WhenAny` times out, but the charge still goes through afterwards |
 | ReportCache | A timed-out `WaitAsync` releases a slot it never took |
+| Downloads | `catch (TaskCanceledException)` misses a cancel that lands while `WaitAsync` waits |
 
 ## How it relates to tla-ts
 

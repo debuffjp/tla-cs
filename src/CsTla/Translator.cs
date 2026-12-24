@@ -124,7 +124,10 @@ public sealed partial class Translator
             foreach (var t in ThrowsTypes(Sym(m))) RegisterException(t, m);
         foreach (var w in _l.ModelClass.DescendantNodes().OfType<InvocationExpressionSyntax>())
             if (w.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "WaitAsync" } && w.ArgumentList.Arguments.Any(a => Sem.GetTypeInfo(a.Expression).Type?.Name == "CancellationToken"))
+            {
+                RegisterException(ExceptionType("System.OperationCanceledException"), w);
                 RegisterException(ExceptionType("System.Threading.Tasks.TaskCanceledException"), w);
+            }
         // Collection operations can throw these; a WhenAll join must be able to pass them on.
         if (_l.ModelClass.DescendantNodes().OfType<VariableDeclarationSyntax>().Any(d => CollOf(Sem.GetTypeInfo(d.Type).Type) is not null))
             foreach (var n in new[] { "System.Collections.Generic.KeyNotFoundException", "System.ArgumentException", "System.ArgumentOutOfRangeException", "System.InvalidOperationException" })
@@ -775,7 +778,8 @@ public sealed partial class Translator
                 if (acq.Cancel)
                 {
                     var cancelled = p.Clone(); cancelled.AtStart = false;
-                    Throw(cancelled, ExceptionType("System.Threading.Tasks.TaskCanceledException"), acq.Node, $"TaskCanceledException from {acq.Text} at {_spec.SourceFile}:{Line(acq.Node)} was not caught");
+                    // Measured on .NET 10: a token cancelled while the wait is pending gives OperationCanceledException.
+                    Throw(cancelled, ExceptionType("System.OperationCanceledException"), acq.Node, $"OperationCanceledException from {acq.Text} at {_spec.SourceFile}:{Line(acq.Node)} was not caught");
                     outs.Add(cancelled);
                 }
                 if (acq.IsSemaphore) { p.Conds.Add($"{Tla.Paren(cur)} > 0"); p.Env[acq.Var] = $"{Tla.Paren(cur)} - 1"; }
@@ -1341,6 +1345,13 @@ public sealed partial class Translator
                 }
                 if (targetVar is not null && !timeout) throw new TranslationException("WaitAsync without a timeout has no result", aw);
                 _blocking = true;
+                if (cancel)
+                {
+                    // A token that is already cancelled fails the wait at once, slot or no slot, with TaskCanceledException.
+                    var early = p.Clone();
+                    Throw(early, ExceptionType("System.Threading.Tasks.TaskCanceledException"), aw, $"TaskCanceledException from `{text}` (its token was already cancelled) at {_spec.SourceFile}:{Line(aw)} was not caught");
+                    outs.Add(early);
+                }
                 var cur = Read(ctx, p, sem.Name);
                 var free = p.Clone();
                 AddCond(free, $"{Tla.Paren(cur)} > 0");
