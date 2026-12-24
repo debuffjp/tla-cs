@@ -1,0 +1,3 @@
+exit 12
+ArgumentException from `_agents.Add(id, agent)`
+This run uses values cstla made up

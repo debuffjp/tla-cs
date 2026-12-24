@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 
 namespace CsTla.Tool;
 
-public enum TypeKind { Int, Bool, Enum, Array, Str, Seq, List, Queue, Set, Dict }
+public enum TypeKind { Int, Bool, Enum, Array, Str, Seq, List, Queue, Set, Dict, Label }
 
 /// <summary>
 /// A model type. For a collection, Elem is the element (or value) type, Key the dictionary key type and Length the
@@ -21,7 +21,7 @@ public sealed record TlaType(TypeKind Kind, string? EnumName = null, IReadOnlyLi
     {
         TypeKind.Int => "0",
         TypeKind.Bool => "FALSE",
-        TypeKind.Str => Null,
+        TypeKind.Str or TypeKind.Label => Null,
         TypeKind.Enum => Tla.Str(Members![0]),
         TypeKind.Array => $"[i \\in 1..{Length} |-> {Elem!.Default}]",
         TypeKind.Seq or TypeKind.List or TypeKind.Queue => "<<>>",
@@ -72,6 +72,10 @@ public sealed class TlaAction
     /// <summary>The variable that holds this action's position (pc, or a WhenAll branch's variable).</summary>
     public string PcVar { get; init; } = "pc";
     public List<string> ExtraGuards { get; init; } = new();
+    /// <summary>For a real class: parameters whose values were made up, with the C# they stand for.</summary>
+    public Dictionary<string, string> Invented { get; } = new();
+    /// <summary>For a real class: actions split from one step share a group, and are fair together.</summary>
+    public string? FairGroup { get; init; }
 }
 
 public sealed record NamedExpr(string Name, string Expr, string CsName, int Line);
@@ -104,6 +108,10 @@ public sealed class SpecModel
     public bool UsesFiniteSets { get; set; }
     /// <summary>C# names of int fields with no [Range] that the model adds to; one of them may grow without end.</summary>
     public List<string> Growing { get; } = new();
+    /// <summary>For a real class: what was read, skipped and made up, printed with the result.</summary>
+    public List<string> Report { get; } = new();
+    /// <summary>For a real class: what a pass does not cover, printed after it.</summary>
+    public List<string> NotCovered { get; } = new();
     /// <summary>Helper operators the actions use, by name, in the order they were first needed.</summary>
     public List<string> Helpers { get; } = new();
 }

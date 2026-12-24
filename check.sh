@@ -23,7 +23,7 @@ JAR=tools/tla2tools.jar
 DLL=src/CsTla/bin/Release/net10.0/cstla.dll
 
 hash_files() { # hash the contents and names of the given files/dirs
-  find "$@" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.tla' -o -name '*.cfg' -o -name '*.json' -o -name '*.txt' -o -name 'args' \) \
+  find "$@" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.tla' -o -name '*.cfg' -o -name '*.json' -o -name '*.txt' -o -name 'args' -o -name 'class' \) \
     -not -path '*/bin/*' -not -path '*/obj/*' -not -path '*/.tla/*' -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
 }
 stamp_ok() { [[ $ALL -eq 0 && -f "$CACHE/stamps/$1" && "$(cat "$CACHE/stamps/$1")" == "$2" ]]; }
@@ -37,7 +37,10 @@ if stamp_ok build "$SRC_HASH" && [[ -f $DLL ]]; then
   skipped=$((skipped+1))
 else
   echo "build: src changed, building"
-  dotnet build src/CsTla -c Release -nologo -v q 2>&1 | grep -E 'error|warning' | sort -u || true
+  # A full build every time: incremental builds can miss edits on a synced folder, and a failed
+  # build must not leave the old dll behind to be tested.
+  rm -f src/CsTla/bin/Release/net10.0/cstla.dll
+  dotnet build src/CsTla -c Release --no-incremental -nologo -v q 2>&1 | grep -E 'error|warning' | sort -u || true
   [[ -f $DLL ]] || { echo "build failed"; exit 1; }
   stamp_set build "$SRC_HASH"; ran=$((ran+1))
 fi
@@ -46,7 +49,14 @@ JAR_HASH=$( [[ -f $JAR ]] && sha256sum "$JAR" | cut -c1-16 || echo none )
 for dir in samples/*/; do
   name=$(basename "$dir")
   if [[ ${#ONLY[@]} -gt 0 && ! " ${ONLY[*]} " =~ " $name " ]]; then continue; fi
-  model=$(ls "$dir"*.Model.cs 2>/dev/null | head -1)
+  model=$(ls "$dir"*.Model.cs 2>/dev/null | head -1 || true)
+  # A real-class sample: plain C# plus a file named class holding the class name and any options.
+  cls=()
+  if [[ -z "$model" && -f "$dir/class" ]]; then
+    model=$(ls "$dir"*.cs | head -1)
+    read -r -a cls < "$dir/class"
+    cls=(--class "${cls[@]}")
+  fi
   [[ -n "$model" ]] || continue
   out="$CACHE/out/$name"
   extra=$( [[ -f "$dir/args" ]] && cat "$dir/args" || true )
@@ -58,7 +68,7 @@ for dir in samples/*/; do
   else
     ran=$((ran+1))
     rm -rf "$out"; mkdir -p "$out"
-    if ! dotnet "$DLL" translate "$model" --out "$out" > "$out/translate.log" 2>&1; then
+    if ! dotnet "$DLL" translate "$model" "${cls[@]}" --out "$out" > "$out/translate.log" 2>&1; then
       if [[ -f "$dir/expect.txt" ]] && grep -q '^exit 150' "$dir/expect.txt"; then
         if missing=$(grep -v '^exit ' "$dir/expect.txt" | while IFS= read -r line; do grep -qF -- "$line" "$out/translate.log" || echo "$line"; done) && [[ -z "$missing" ]]; then
           echo "ok    $name: translation error as expected"; stamp_set "$name.emit" "$emit_key"; stamp_set "$name.check" "expected-error"; continue

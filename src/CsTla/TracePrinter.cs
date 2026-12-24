@@ -51,6 +51,7 @@ public static class TracePrinter
             var globals = shown.Where(x => !x.PerCaller).Select(x => $"{x.CsName} = {Show(x, init.Vars.GetValueOrDefault(x.Name))}");
             sb.AppendLine("     start      " + string.Join(", ", globals));
         }
+        bool anyMadeUp = false;
         for (int i = 1; i < v.States.Count; i++)
         {
             var prev = v.States[i - 1];
@@ -64,10 +65,12 @@ public static class TracePrinter
                 caller = $"caller {callerId}";
             }
             string desc = act is null ? st.Action : Describe(act, st);
+            var madeUp = act is null ? new List<string>() : MadeUp(act, st);
             string loc = act is null ? "" : $"{map.Source}:{act.Line}";
             sb.AppendLine($"  {i,2}  {caller,-9}  {desc}".PadRight(78) + "  " + loc);
 
-            var notes = new List<string>();
+            var notes = new List<string>(madeUp);
+            anyMadeUp |= madeUp.Any(m => m.StartsWith("made up:")) || desc.EndsWith("(made up)");
             if (act is not null && act.PerCaller)
             {
                 var pcBefore = prev.Vars.GetValueOrDefault(act.PcVar)?.At(callerId)?.Str;
@@ -143,13 +146,38 @@ public static class TracePrinter
                 ? "  ...and then the steps above repeat from the start forever, so it never becomes true."
                 : $"  ...and then steps {v.LoopsTo} to {steps} repeat forever, so it never becomes true.");
         }
+        if (anyMadeUp || map.Vars.Any(x => x.Name.StartsWith("made_")))
+        {
+            sb.AppendLine();
+            sb.AppendLine("  This run uses values cstla made up for code it cannot see (marked made up). Check that they can");
+            sb.AppendLine("  really happen before you treat it as a bug.");
+        }
         return sb.ToString();
+    }
+
+    /// <summary>For a real class: the values this step made up for code cstla cannot see.</summary>
+    static List<string> MadeUp(TlaWriter.MapAction act, TraceState st)
+    {
+        var list = new List<string>();
+        if (act.Invented is null) return list;
+        var argVals = st.Args.Skip(act.PerCaller ? 1 : 0).ToList();
+        var names = act.Params.Where(p => p != "c").ToList();
+        for (int i = 0; i < names.Count && i < argVals.Count; i++)
+            if (act.Invented.TryGetValue(names[i], out var text) && !text.StartsWith("the result of"))
+            {
+                // A cancel is only news when it happens.
+                if (text.EndsWith("was already cancelled") || text.EndsWith("is cancelled while it waits")) { if (argVals[i] is { Kind: TlaValue.K.Bool, Bool: true }) list.Add($"{char.ToUpper(text[0])}{text[1..]}"); }
+                else list.Add($"made up: {text} is {Item(argVals[i], null)}");
+            }
+        return list;
     }
 
     static string Describe(TlaWriter.MapAction act, TraceState st)
     {
-        var argVals = st.Args.Skip(act.PerCaller ? 1 : 0).ToList();
-        var names = act.Params.Where(p => p != "c").ToList();
+        var invented = act.Invented ?? new Dictionary<string, string>();
+        var all = act.Params.Where(p => p != "c").ToList();
+        var argVals = st.Args.Skip(act.PerCaller ? 1 : 0).Where((_, i) => i >= all.Count || !invented.ContainsKey(all[i]) || invented[all[i]].StartsWith("the result of")).ToList();
+        var names = all.Where(n => !invented.ContainsKey(n) || invented[n].StartsWith("the result of")).ToList();
         switch (act.Kind)
         {
             case "Start":
@@ -165,7 +193,7 @@ public static class TracePrinter
                 var thrown = thrownAt >= 0 && thrownAt < argVals.Count ? argVals[thrownAt].Str : "none";
                 if (thrown != "none") return d.Replace(" resumes after ", " gets an exception from ") + $": {thrown}";
                 var result = argVals.Where((_, i) => i != thrownAt).FirstOrDefault();
-                if (result is not null) d += $", gets {Plain(result)}";
+                if (result is not null) d += $", gets {Plain(result)}" + (invented.Count > 0 && names.Any(n => invented.ContainsKey(n)) ? " (made up)" : "");
                 return d;
             }
             default:

@@ -310,10 +310,21 @@ public static class TlcRunner
             if (ds.Success) r.DistinctStates = long.Parse(ds.Groups[1].Value);
             if (line.Contains("***Parse Error***") || line.Contains("Semantic errors:") || line.StartsWith("Error: The specification") ||
                 line.StartsWith("Error: TLC threw an unexpected exception") || line.Contains("was not found") || line.StartsWith("Error: Evaluating") ||
-                line.StartsWith("Error: Attempted") || line.StartsWith("Error: In evaluation"))
+                line.StartsWith("Error: Attempted") || line.StartsWith("Error: In evaluation") ||
+                line.StartsWith("Error: The first argument of") || line.StartsWith("Error: The second argument of") || line.StartsWith("Error: TLC expected"))
                 r.Error ??= line;
         }
         FlushState();
+        // TLC can print a violation header and then fail while computing the next states; that is a fault in the
+        // generated spec, never a finding, so report TLC's own reason.
+        if (r.Error is { } err && err.StartsWith("Error: TLC threw an unexpected exception"))
+        {
+            var why = Regex.Match(text, @"The exception was a [^\n]*\n:?\s*(.*?)\n\s*(line \d+, col \d+[^\n]*)", RegexOptions.Singleline);
+            r.Violations.Clear();
+            r.Verdict = Verdict.CheckerError;
+            r.Error = why.Success ? $"TLC could not evaluate the generated spec ({Regex.Replace(why.Groups[1].Value, @"\s+", " ").Trim()} {why.Groups[2].Value.Trim()}); this is a cstla bug, please report it" : err;
+            return r;
+        }
         if (r.Violations.Count > 0) r.Verdict = r.Violations[0].Kind;
         else if (r.Error is not null || !text.Contains("Model checking completed. No error has been found."))
         {

@@ -25,6 +25,7 @@ public sealed partial class Translator
     readonly Dictionary<ISymbol, StateVar> _fieldVars = new(SymbolEqualityComparer.Default);
     readonly HashSet<string> _globals = new();
     bool _usesFailure;
+    readonly bool _real;
     /// <summary>The maximum count of a SemaphoreSlim created with one; releasing past it throws SemaphoreFullException.</summary>
     readonly Dictionary<string, int> _semMax = new();
     bool _blocking;
@@ -32,6 +33,7 @@ public sealed partial class Translator
     readonly Dictionary<string, ITypeSymbol> _exceptionTypes = new();
     const string FailVar = "failedAt";
     const int MaxUnroll = 16;
+    const int MaxRealLoop = 2;
 
     Translator(ModelLoader.Loaded l, bool storeAll, HashSet<string> storedSet)
     {
@@ -39,12 +41,17 @@ public sealed partial class Translator
         _type = l.Semantic.GetDeclaredSymbol(l.ModelClass)!;
         _storeAll = storeAll;
         _storedSet = storedSet;
-        var attr = _type.GetAttributes().First(a => a.AttributeClass?.Name == "TlaModelAttribute");
-        int callers = 2; bool shared = false;
-        foreach (var (k, v) in attr.NamedArguments)
+        _real = l.Real;
+        int callers = l.Callers; bool shared = l.Threads;
+        if (!_real)
         {
-            if (k == "Callers") callers = (int)v.Value!;
-            if (k == "Interleave") shared = (int)v.Value! == 1;
+            var attr = _type.GetAttributes().First(a => a.AttributeClass?.Name == "TlaModelAttribute");
+            callers = 2;
+            foreach (var (k, v) in attr.NamedArguments)
+            {
+                if (k == "Callers") callers = (int)v.Value!;
+                if (k == "Interleave") shared = (int)v.Value! == 1;
+            }
         }
         if (callers < 1 || callers > 8) throw new TranslationException("Callers must be between 1 and 8", l.ModelClass.Identifier.GetLocation());
         _spec = new SpecModel
@@ -78,11 +85,27 @@ public sealed partial class Translator
         var methodResults = new List<(MethodCtx Ctx, List<SegmentResult> Segs)>();
         foreach (var m in actionMethods)
         {
-            var ctx = new MethodCtx(Sym(m), m, IsPerCaller(Sym(m)));
-            methodResults.Add((ctx, TranslateMethod(ctx)));
+            // Overloads of one name get their own actions: Send, Send_2, ...
+            int overload = actionMethods.TakeWhile(x => x != m).Count(x => x.Identifier.Text == m.Identifier.Text) + 1;
+            var ctx = new MethodCtx(Sym(m), m, IsPerCaller(Sym(m)), overload);
+            if (!_real) { methodResults.Add((ctx, TranslateMethod(ctx))); continue; }
+            // A real class: a method that cannot be read is skipped and listed, and the rest are still checked.
+            try { methodResults.Add((ctx, TranslateMethod(ctx))); }
+            catch (TranslationException e) { Skip(m, e.Message, e.Location); }
+            catch (Exception e) when (e is InvalidOperationException or NullReferenceException or InvalidCastException or KeyNotFoundException or ArgumentException)
+            { Skip(m, "cstla could not read it (" + e.GetType().Name + ")", m.Identifier.GetLocation()); }
         }
+        if (_real) FinishReal(methodResults.Count, actionMethods.Count);
+        anyPerCaller = methodResults.Any(r => r.Ctx.PerCaller);
 
         foreach (var (ctx, _) in methodResults) _spec.Vars.AddRange(ctx.StoredVars);
+        if (_real)
+            foreach (var sv in methodResults.SelectMany(r => r.Ctx.StoredVars).Where(v => v.Type.Kind == TypeKind.Int))
+            {
+                // Same small range for an int local kept across an await, such as a loop counter.
+                _spec.Constraints.Add(sv.PerCaller ? $"\\A c \\in Callers : {sv.Name}[c] \\in {RealIntMin}..{RealIntMax}" : $"{sv.Name} \\in {RealIntMin}..{RealIntMax}");
+                Note("bounds", $"int locals kept across an await are explored while they stay between {RealIntMin} and {RealIntMax}");
+            }
         if (_usesFailure)
         {
             _spec.Vars.Add(new StateVar { Name = FailVar, CsName = "failure", Type = TlaType.Str, Kind = VarKind.Failure, Init = Tla.Str("none"), Comment = "where a Debug.Assert or throw fired, or \"none\"" });
@@ -96,6 +119,7 @@ public sealed partial class Translator
         foreach (var (ctx, segs) in methodResults)
             foreach (var seg in segs)
                 _spec.Actions.Add(BuildAction(ctx, seg));
+        if (_real) SplitWide();
 
         CollectInvariants(methods);
         // SemaphoreSlim(initial, max): a Release past max throws SemaphoreFullException, which is always a bug, so it is a check.
@@ -123,7 +147,7 @@ public sealed partial class Translator
         foreach (var m in _l.ModelClass.Members.OfType<MethodDeclarationSyntax>())
             foreach (var t in ThrowsTypes(Sym(m))) RegisterException(t, m);
         foreach (var w in _l.ModelClass.DescendantNodes().OfType<InvocationExpressionSyntax>())
-            if (w.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "WaitAsync" } && w.ArgumentList.Arguments.Any(a => Sem.GetTypeInfo(a.Expression).Type?.Name == "CancellationToken"))
+            if (w.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "WaitAsync" or "Delay" } && w.ArgumentList.Arguments.Any(a => Sem.GetTypeInfo(a.Expression).Type?.Name == "CancellationToken"))
             {
                 RegisterException(ExceptionType("System.OperationCanceledException"), w);
                 RegisterException(ExceptionType("System.Threading.Tasks.TaskCanceledException"), w);
@@ -166,6 +190,7 @@ public sealed partial class Translator
     bool IsAction(MethodDeclarationSyntax m)
     {
         var s = Sym(m);
+        if (_real) return IsRealEntry(m, s);
         return s.DeclaredAccessibility == Accessibility.Public && !s.IsStatic && !HasAttr(s, "StubAttribute") && !IsPropertyMethod(s);
     }
 
@@ -191,60 +216,87 @@ public sealed partial class Translator
             {
                 var f = (IFieldSymbol)Sem.GetDeclaredSymbol(v)!;
                 if (f.IsConst) continue;
+                if (_real && RealField(f, v)) continue;
+                if (!_real) { CollectField(f, v); continue; }
+                // A real class: a field cstla cannot set up is outside the class rather than an error.
+                try { CollectField(f, v); }
+                catch (TranslationException e) { OutsideField(f, e.Message); }
+            }
+        }
+    }
+
+    void CollectField(IFieldSymbol f, VariableDeclaratorSyntax v)
+    {
+        {
+            {
                 var name = Tla.Ident(f.Name);
                 var t = f.Type;
+                var initExpr = v.Initializer?.Value ?? CtorInit(f);
+                using var args = CtorScope(initExpr);
                 if (t.Name == "SemaphoreSlim")
                 {
                     int initial = 1;
-                    if (v.Initializer?.Value is BaseObjectCreationExpressionSyntax oc && oc.ArgumentList?.Arguments.Count > 0)
+                    if (initExpr is BaseObjectCreationExpressionSyntax oc && oc.ArgumentList?.Arguments.Count > 0)
                     {
                         initial = ConstInt(oc.ArgumentList.Arguments[0].Expression);
                         if (oc.ArgumentList.Arguments.Count > 1) _semMax[name] = ConstInt(oc.ArgumentList.Arguments[1].Expression);
                     }
-                    else if (v.Initializer is null) throw new TranslationException("a SemaphoreSlim field needs an initializer such as new SemaphoreSlim(1)", v);
+                    else if (initExpr is null) throw new TranslationException("a SemaphoreSlim field needs an initializer such as new SemaphoreSlim(1)", v);
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = TlaType.Int, Kind = VarKind.Semaphore, Init = initial.ToString(), Comment = "SemaphoreSlim " + f.Name + ": free slots" });
-                    continue;
+                    if (_real && !_semMax.ContainsKey(name))
+                    {
+                        _spec.Constraints.Add($"{name} <= {RealIntMax}");
+                        Note("bounds", $"a semaphore with no maximum is explored while it has at most {RealIntMax} free slots");
+                    }
+                    return;
                 }
                 if (t is INamedTypeSymbol { Name: "Channel", TypeArguments.Length: 1 } ch && ch.ContainingNamespace.ToDisplayString() == "System.Threading.Channels")
                 {
                     var elem = TypeOf(ch.TypeArguments[0], v);
                     if (elem.Kind is TypeKind.Array) throw new TranslationException("a channel of arrays is not supported", v);
-                    if (v.Initializer?.Value is not InvocationExpressionSyntax ci || Sem.GetSymbolInfo(ci).Symbol is not IMethodSymbol cm)
+                    if (initExpr is not InvocationExpressionSyntax ci || Sem.GetSymbolInfo(ci).Symbol is not IMethodSymbol cm)
                         throw new TranslationException("a channel field needs an initializer such as Channel.CreateBounded<int>(2)", v);
                     if (cm.Name == "CreateUnbounded") throw new TranslationException("use Channel.CreateBounded<T>(capacity): an unbounded channel gives the checker an endless state space", v);
                     if (cm.Name != "CreateBounded" || ci.ArgumentList.Arguments.Count != 1 || Sem.GetConstantValue(ci.ArgumentList.Arguments[0].Expression).Value is not int cap)
                         throw new TranslationException("create the channel with Channel.CreateBounded<T>(capacity) and a constant capacity; BoundedChannelOptions are not supported yet", v);
                     _usesSequences = true;
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = new TlaType(TypeKind.Seq, Elem: elem, Length: cap), Kind = VarKind.Channel, Init = "<<>>", Comment = $"Channel {f.Name}: the queued items, at most {cap}" });
-                    continue;
+                    return;
                 }
                 if (t.SpecialType == SpecialType.System_Object)
                 {
                     // A lock object. Under AtAwait a lock body runs inside one step anyway, so it needs no variable.
                     if (_spec.SharedAccess)
                         AddField(f, new StateVar { Name = name, CsName = f.Name, Type = TlaType.Int, Kind = VarKind.Lock, Init = "0", Comment = "lock (" + f.Name + "): the caller holding it, or 0" });
-                    continue;
+                    return;
                 }
                 if (t is INamedTypeSymbol cnt && CollOf(t) is { } coll)
                 {
                     var max = Attr(f, "MaxCountAttribute") is { } mc ? (int)mc.ConstructorArguments[0].Value! : DefaultMaxCount;
                     if (max < 1) throw new TranslationException("[MaxCount] must be at least 1", v);
                     var ct = CollectionType(cnt, coll, v, max);
-                    if (v.Initializer is null) throw new TranslationException($"give {f.Name} an initializer such as = new()", v);
-                    var cinit = CollectionValue(new Path(isStart: true), v.Initializer.Value, MethodCtx.Constant)
-                        ?? throw new TranslationException("initialize a collection field with new(), [] or an initializer list", v.Initializer.Value);
+                    if (initExpr is null) throw new TranslationException($"give {f.Name} an initializer such as = new()", v);
+                    var cinit = CollectionValue(new Path(isStart: true), initExpr, MethodCtx.Constant)
+                        ?? throw new TranslationException("initialize a collection field with new(), [] or an initializer list", initExpr);
                     AddField(f, new StateVar { Name = name, CsName = f.Name, Type = ct, Kind = VarKind.Field, Init = cinit, Comment = $"{t.ToDisplayString()} {f.Name}, at most {max} items" });
-                    continue;
+                    return;
                 }
                 var tt = TypeOf(t, v);
                 string init;
-                if (v.Initializer is null) init = tt.Default;
-                else init = FieldInit(v.Initializer.Value, tt);
-                if (tt.Kind == TypeKind.Array && v.Initializer is not null) tt = tt with { Length = ArrayLength(v.Initializer.Value) };
-                if (tt.Kind == TypeKind.Array && v.Initializer is null) throw new TranslationException("an array field needs an initializer with a fixed length, such as new int[3]", v);
+                if (initExpr is null) init = tt.Default;
+                else init = FieldInit(initExpr, tt);
+                if (tt.Kind == TypeKind.Array && initExpr is not null) tt = tt with { Length = ArrayLength(initExpr) };
+                if (tt.Kind == TypeKind.Array && initExpr is null) throw new TranslationException("an array field needs an initializer with a fixed length, such as new int[3]", v);
                 if (tt.Kind == TypeKind.Array && init == "") init = tt.Default;
                 if (Attr(f, "RangeAttribute") is { } ra)
                     _spec.Constraints.Add($"{name} \\in {ra.ConstructorArguments[0].Value}..{ra.ConstructorArguments[1].Value}");
+                else if (_real && tt.Kind == TypeKind.Int)
+                {
+                    // A real class: a counter that only grows would make the search endless, so ints are explored in a
+                    // small range, and the report says so.
+                    _spec.Constraints.Add($"{name} \\in {RealIntMin}..{RealIntMax}");
+                    Note("bounds", $"int fields are explored while they stay between {RealIntMin} and {RealIntMax}");
+                }
                 AddField(f, new StateVar { Name = name, CsName = f.Name, Type = tt, Kind = VarKind.Field, Init = init, Comment = $"{t.ToDisplayString()} {f.Name}" });
             }
         }
@@ -281,6 +333,7 @@ public sealed partial class Translator
             if (elem.Kind == TypeKind.Array) throw new TranslationException("nested arrays are not supported yet", where);
             return new TlaType(TypeKind.Array, Elem: elem);
         }
+        if (_real) return LabelType(t);
         throw new TranslationException($"type {t.ToDisplayString()} is not supported in a model; use int, bool, string, an enum, a fixed-size array, or a List, Queue, HashSet or Dictionary of those", where);
     }
 
@@ -288,6 +341,10 @@ public sealed partial class Translator
     {
         var c = Sem.GetConstantValue(e);
         if (c.HasValue && c.Value is int i) return i;
+        // A real class: a constructor argument stands for the fixed value the report names.
+        if (_real && Sem.GetSymbolInfo(e).Symbol is IParameterSymbol ps && MethodCtx.Constant.Substitutions.Any(d => d.ContainsKey(ps))
+            && int.TryParse(MethodCtx.Constant.Substitutions.First(d => d.ContainsKey(ps))[ps], out var sub))
+            return sub;
         throw new TranslationException("expected a constant int", e);
     }
 
@@ -401,11 +458,17 @@ public sealed partial class Translator
         public Dictionary<string, string> TaskBranch { get; } = new();
         /// <summary>The local that holds Task.WhenAny's result to the position variables of its tasks, in order.</summary>
         public Dictionary<string, List<string>> Winners { get; } = new();
+        /// <summary>Made-up values for code outside a real class, as parameters of the segment being translated.</summary>
+        public List<ActionParam> Fresh { get; } = new();
+        public Dictionary<string, string> FreshKeys { get; } = new();
+        public Dictionary<string, string> Invented { get; } = new();
+        /// <summary>Locals of a real class that hold something outside it, such as a task or an object from a service.</summary>
+        public HashSet<ISymbol> OutsideLocals { get; } = new(SymbolEqualityComparer.Default);
 
         MethodCtx() { }
-        public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller)
+        public MethodCtx(IMethodSymbol sym, MethodDeclarationSyntax decl, bool perCaller, int overload = 1)
         {
-            Sym = sym; Decl = decl; Name = Tla.Ident(sym.Name); PerCaller = perCaller;
+            Sym = sym; Decl = decl; Name = Tla.Ident(sym.Name) + (overload > 1 ? $"_{overload}" : ""); PerCaller = perCaller;
         }
         public int Next(string tag) { Counters.TryGetValue(tag, out var n); Counters[tag] = ++n; return n; }
     }
@@ -434,6 +497,8 @@ public sealed partial class Translator
         /// <summary>For a join label: the branch position variables, in argument order.</summary>
         public List<string> JoinBranches { get; init; } = new();
         public string Where { get; init; } = "";
+        /// <summary>An await on something outside a real class: its result is made up.</summary>
+        public bool Invented { get; init; }
     }
 
     sealed record SegmentResult(string ActionName, ActionKind Kind, string? PcGuard, bool IsStart, List<ActionParam> Params, List<Ending> Endings, int Line, string Description)
@@ -441,6 +506,8 @@ public sealed partial class Translator
         /// <summary>The variable that holds this segment's position: pc, or a WhenAll branch's variable.</summary>
         public string PcVar { get; init; } = "pc";
         public List<string> ExtraGuards { get; init; } = new();
+        /// <summary>Parameters whose values cstla made up for code it cannot see, with the C# they stand for.</summary>
+        public Dictionary<string, string> Invented { get; init; } = new();
     }
 
     List<SegmentResult> TranslateMethod(MethodCtx ctx)
@@ -466,15 +533,19 @@ public sealed partial class Translator
             start.Env[local] = pname;
         }
         start.Frames = ImmutableStack<Frame>.Empty.Push(new Frame(bodyItems, 0));
+        ctx.Fresh.Clear(); ctx.FreshKeys.Clear(); ctx.Invented.Clear();
         var endings = Run(ctx, start);
+        prms.AddRange(ctx.Fresh);
+        var startInvented = new Dictionary<string, string>(ctx.Invented);
         string startName = ctx.PerCaller ? $"{ctx.Name}_start" : ctx.Name;
         var paramText = string.Join(", ", s.Parameters.Where(p => p.Type.Name != "CancellationToken").Select(p => p.Name));
-        results.Add(new SegmentResult(startName, ctx.PerCaller ? ActionKind.Start : ActionKind.Sync, ctx.PerCaller ? "idle" : null, true, prms, endings, Line(m), $"{s.Name}({paramText})"));
+        results.Add(new SegmentResult(startName, ctx.PerCaller ? ActionKind.Start : ActionKind.Sync, ctx.PerCaller ? "idle" : null, true, prms, endings, Line(m), $"{s.Name}({paramText})") { Invented = startInvented });
 
         while (ctx.Pending.Count > 0)
         {
             var lab = ctx.Pending.Dequeue();
             var lp = new List<ActionParam> { new("c", "Callers") };
+            ctx.Fresh.Clear(); ctx.FreshKeys.Clear(); ctx.Invented.Clear();
             var starts = new List<Path>();
             var p = new Path(isStart: false) { Frames = lab.Frames, Branch = lab.BranchVar };
             if (lab.ResultParam is not null)
@@ -513,6 +584,8 @@ public sealed partial class Translator
             else starts.Add(p);
             var ends = new List<Ending>();
             foreach (var sp in starts) ends.AddRange(Run(ctx, sp));
+            lp.AddRange(ctx.Fresh);
+            if (lab.ResultParam is not null && lab.Invented) ctx.Invented[lab.ResultParam.Name] = $"the result of `{lab.Text}`";
             var kind = lab.Tag is "await" or "join" or "any" ? ActionKind.Resume : ActionKind.Step;
             var actionName = lab.Tag == "await" ? lab.Name.Replace("_await", "_resume") : lab.Name;
             var who = lab.Where.Length > 0 ? lab.Where : s.Name;
@@ -523,6 +596,7 @@ public sealed partial class Translator
             {
                 PcVar = lab.BranchVar ?? "pc",
                 ExtraGuards = lab.JoinLabel is not null ? new() { $"pc[c] = {Tla.Str(lab.JoinLabel)}" } : new(),
+                Invented = new Dictionary<string, string>(ctx.Invented),
             });
         }
         foreach (var lab in ctx.Labels.Values.OrderBy(l => l.Name))
@@ -534,6 +608,7 @@ public sealed partial class Translator
     {
         var dom = DomainFromAttrs(p, p.Type, where);
         if (dom is not null) return dom;
+        if (_real) return DefaultDomain(p.Type, where, $"parameter {p.Name}");
         throw new TranslationException($"parameter {p.Name} needs [Values(...)] or [Range(min, max)] so the checker knows which values to try", p.Locations.FirstOrDefault());
     }
 
@@ -555,6 +630,7 @@ public sealed partial class Translator
             var t = TypeOf(type, where);
             return "{" + string.Join(", ", t.Members!.Select(Tla.Str)) + "}";
         }
+        if (_real && TypeOf(type, where) is { Kind: TypeKind.Label } lt) return "{" + string.Join(", ", lt.Members!.Select(Tla.Str)) + "}";
         return null;
     }
 
@@ -617,6 +693,8 @@ public sealed partial class Translator
     sealed record AcquireItem(SyntaxNode Node, string Var, bool IsSemaphore, string Text, string? Timeout = null, bool Cancel = false) : Item(Node);
     sealed record ReleaseItem(SyntaxNode Node, string Var, bool IsSemaphore) : Item(Node);
     sealed record ForCheckItem(ForStatementSyntax For) : Item(For);
+    /// <summary>The await of a return await, storing its value for the caller of an inlined method.</summary>
+    sealed record AwaitIntoItem(AwaitExpressionSyntax Await, string? Target) : Item(Await);
     sealed record FinallyItem(BlockSyntax Block) : Item(Block);
     /// <summary>Marks where a try block ends; a throw inside it lands on the matching catch clause.</summary>
     sealed record CatchItem(TryStatementSyntax Try) : Item(Try);
@@ -727,14 +805,14 @@ public sealed partial class Translator
 
     /// <summary>Ends the current step: the caller will next run the given continuation from a new label.</summary>
     void EndAt(MethodCtx ctx, Path p, SyntaxNode node, string tag, ImmutableStack<Frame> frames, string text, List<Ending> done,
-        string? resultVar = null, ActionParam? resultParam = null, int line = 0, List<ITypeSymbol>? throwTypes = null)
+        string? resultVar = null, ActionParam? resultParam = null, int line = 0, List<ITypeSymbol>? throwTypes = null, bool invented = false)
     {
-        var lab = GetLabel(ctx, p, node, tag, tag, frames, text, line, resultVar, resultParam, throwTypes);
+        var lab = GetLabel(ctx, p, node, tag, tag, frames, text, line, resultVar, resultParam, throwTypes, invented: invented);
         done.Add(new Ending(p, lab.Name));
     }
 
     LabelRec GetLabel(MethodCtx ctx, Path p, SyntaxNode node, string tag, string key, ImmutableStack<Frame> frames, string text, int line = 0,
-        string? resultVar = null, ActionParam? resultParam = null, List<ITypeSymbol>? throwTypes = null, List<string>? joinBranches = null)
+        string? resultVar = null, ActionParam? resultParam = null, List<ITypeSymbol>? throwTypes = null, List<string>? joinBranches = null, bool invented = false)
     {
         if (!ctx.PerCaller) throw new TranslationException($"{ctx.Sym!.Name} runs as one atomic step, so it cannot wait here; make it async", node);
         var scope = p.CurScope;
@@ -748,6 +826,7 @@ public sealed partial class Translator
                 ResultVar = resultVar, ResultParam = resultParam,
                 BranchVar = p.Branch, JoinLabel = p.Branch is null ? null : ctx.BranchJoins.GetValueOrDefault(p.Branch),
                 ThrowTypes = throwTypes ?? new(), JoinBranches = joinBranches ?? new(),
+                Invented = invented,
                 Where = si?.Callee is null ? "" : si.Branch > 0 ? $"{si.Callee.Name} ({(InAnyBranch(ctx, scope) ? "task" : "branch")} {si.Branch} of {(InAnyBranch(ctx, scope) ? "Task.WhenAny" : "Task.WhenAll")} in {ctx.Sym!.Name})" : $"{si.Callee.Name} (called from {ctx.Sym!.Name})",
             };
             ctx.Labels[(node, key + "@" + scope)] = lab;
@@ -778,6 +857,13 @@ public sealed partial class Translator
                 if (acq.Cancel)
                 {
                     var cancelled = p.Clone(); cancelled.AtStart = false;
+                    if (_real)
+                    {
+                        // Shown in a trace, so a run that needs the cancel says so.
+                        var flag = FreshFor(ctx, p, acq.Node, "cancelling", Sem.Compilation.GetSpecialType(SpecialType.System_Boolean), $"the token of {acq.Text} (line {Line(acq.Node)}) is cancelled while it waits", listed: false);
+                        AddCond(cancelled, flag);
+                        AddCond(p, $"~{flag}");
+                    }
                     // Measured on .NET 10: a token cancelled while the wait is pending gives OperationCanceledException.
                     Throw(cancelled, ExceptionType("System.OperationCanceledException"), acq.Node, $"OperationCanceledException from {acq.Text} at {_spec.SourceFile}:{Line(acq.Node)} was not caught");
                     outs.Add(cancelled);
@@ -814,6 +900,10 @@ public sealed partial class Translator
                 return;
             case ThrowEndItem te:
                 if (p.Branch is not null) { done.Add(new Ending(p, "idle", te.Type.Name)); return; }
+                // In a real class, an exception the class throws itself is taken as intended: the call just ends.
+                if (_real && te.Node is ThrowStatementSyntax or ThrowExpressionSyntax) { done.Add(new Ending(p, "idle")); return; }
+                // A cancelled wait that reaches the caller is what cancelling is for; only how the class handles it matters.
+                if (_real && IsCancel(te.Type)) { Note("cancel", ""); done.Add(new Ending(p, "idle")); return; }
                 Fail(p, te.Node, Tla.Str(te.Message));
                 done.Add(new Ending(p, "idle"));
                 return;
@@ -839,6 +929,10 @@ public sealed partial class Translator
                 outs.Add(p);
                 return;
             }
+            case AwaitIntoItem ai:
+                p.Touched = false;
+                Await(ctx, p, ai.Await, ai.Target, Sem.GetTypeInfo(ai.Await).Type, outs, done);
+                return;
             case ForEachItem fei:
                 MoveNext(ctx, p, fei, outs, done);
                 return;
@@ -878,6 +972,11 @@ public sealed partial class Translator
             ForEachVariableStatementSyntax fv0 => fv0.Expression,
             _ => null,
         }, outs, done);
+        if (_real && s is IfStatementSyntax && Inert(ctx, s))
+        {
+            outs.Add(p);
+            return;
+        }
         switch (s)
         {
             case BlockSyntax b:
@@ -899,12 +998,24 @@ public sealed partial class Translator
                     var init = v.Initializer?.Value;
                     if (init is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "WhenAll" } } })
                         throw new TranslationException("the results of Task.WhenAll cannot be used yet; have each branch write its result to a field", init);
+                    if (Irrelevant(sym) && (init is null || !HasEffects(init)))
+                    {
+                        // A real class: this local only feeds logging, messages or outside calls, so it is not tracked.
+                        ctx.OutsideLocals.Add((ILocalSymbol)sym);
+                        continue;
+                    }
                     var name = LocalName(ctx, p, sym, v);
                     if (init is AwaitExpressionSyntax aw)
                     {
                         if (ld.Declaration.Variables.Count > 1) throw new TranslationException("declare an awaited local on its own line", ld);
-                        Await(ctx, p, aw, name, ((ILocalSymbol)sym).Type, outs, done);
+                        Await(ctx, p, aw, Irrelevant(sym) ? null : name, ((ILocalSymbol)sym).Type, outs, done);
                         return;
+                    }
+                    if (_real && init is not null && init is not AwaitExpressionSyntax && (IsTaskType(((ILocalSymbol)sym).Type) && !IsTaskStart(init) || OutsideValue(ctx, init) && TypeOf(((ILocalSymbol)sym).Type, v).Kind == TypeKind.Label))
+                    {
+                        // A task or object that comes from outside the class: awaiting it pauses; its members are made up.
+                        ctx.OutsideLocals.Add(sym);
+                        continue;
                     }
                     if (init is not null && IsTaskType(((ILocalSymbol)sym).Type) && init is not AwaitExpressionSyntax)
                     {
@@ -1012,6 +1123,23 @@ public sealed partial class Translator
             case ForEachVariableStatementSyntax fev:
                 ForEach(ctx, p, fev, fev.Expression, fev.Statement, outs, done);
                 return;
+            case UsingStatementSyntax us when _real:
+            {
+                // A real class: the resource comes from outside (its Dispose is not followed); an awaited one pauses first.
+                Note("ignored", "Dispose at the end of a using block");
+                ExpressionSyntax? res = us.Expression;
+                if (us.Declaration is { } ud)
+                {
+                    foreach (var uv in ud.Variables) if (Sem.GetDeclaredSymbol(uv) is ILocalSymbol ul) ctx.OutsideLocals.Add(ul);
+                    res = ud.Variables.Count == 1 ? ud.Variables[0].Initializer?.Value : null;
+                }
+                p.Push(new StmtItem(us.Statement));
+                p.AtStart = false;
+                if (res is AwaitExpressionSyntax uaw) { Await(ctx, p, uaw, null, null, outs, done); return; }
+                if (res is not null && HasEffects(res)) throw new TranslationException("a using resource that changes the class is not supported yet", res);
+                outs.Add(p);
+                return;
+            }
             case LockStatementSyntax ls:
             {
                 if (!_spec.SharedAccess) { p.Push(new StmtItem(ls.Statement)); outs.Add(p); return; }
@@ -1046,6 +1174,13 @@ public sealed partial class Translator
     void Loop(MethodCtx ctx, Path p, SyntaxNode node, ExpressionSyntax? condition, Func<Item[]> body, List<Path> outs, List<Ending> done)
     {
         p.Loops.TryGetValue(node, out var n);
+        if (_real && n >= MaxRealLoop && condition is not null && OutsideValue(ctx, condition))
+        {
+            // A real class: a loop whose condition is made up goes round at most a few times in one step.
+            Note("bounds", $"a loop whose condition cstla makes up runs at most {MaxRealLoop} times in one step");
+            outs.Add(p);
+            return;
+        }
         if (n >= MaxUnroll) throw new TranslationException($"this loop runs more than {MaxUnroll} times in one step; put an await in it or give it a small constant bound", node);
         p.Loops[node] = n + 1;
         ApplyChecks(ctx, p, condition, outs, done);
@@ -1094,8 +1229,18 @@ public sealed partial class Translator
     void Return(MethodCtx ctx, Path p, ReturnStatementSyntax rs, List<Path> outs, List<Ending> done)
     {
         var scope = p.CurScope;
+        // return await X; runs X first (its value goes to the caller of an inlined method), then returns.
+        if (rs.Expression is AwaitExpressionSyntax raw)
+        {
+            var into = scope == "" ? null : ctx.Scopes[scope].ResultVar;
+            p.Push(new Item[] { new AwaitIntoItem(raw, into), new StmtItem(SyntaxFactory.ReturnStatement()) });
+            outs.Add(p);
+            return;
+        }
         if (scope == "")
         {
+            // A value returned from the method itself is not used, but changes it makes (such as set.Add(x)) count.
+            if (rs.Expression is not null && HasEffects(rs.Expression)) Expr(p, rs.Expression, ctx);
             var all = PendingCleanup(p.Frames, _ => true);
             if (all.Count == 0) { done.Add(new Ending(p, "idle")); return; }
             p.Frames = PushCleanup(ImmutableStack<Frame>.Empty, all);
@@ -1103,8 +1248,6 @@ public sealed partial class Translator
             return;
         }
         var si = ctx.Scopes[scope];
-        if (rs.Expression is AwaitExpressionSyntax)
-            throw new TranslationException("return await inside a called method is not supported yet; await into a local, then return the local", rs);
         if (rs.Expression is not null && si.ResultVar is not null) p.Env[si.ResultVar] = Expr(p, rs.Expression, ctx);
         bool Inside(Frame f) => f.Scope == scope || f.Scope.StartsWith(scope + "/");
         var pending = PendingCleanup(p.Frames, Inside);
@@ -1173,6 +1316,7 @@ public sealed partial class Translator
     /// <summary>Returns true when it has already placed the path in outs or done (an await, a split write, an inlined call).</summary>
     bool ExprStatement(MethodCtx ctx, Path p, ExpressionSyntax e, SyntaxNode stmt, List<Path> outs, List<Ending> done)
     {
+        if (_real && IgnoredStatement(ctx, p, e)) return false;
         switch (e)
         {
             case AwaitExpressionSyntax aw:
@@ -1307,15 +1451,17 @@ public sealed partial class Translator
     {
         var e = aw.Expression;
         if (e is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "ConfigureAwait" } cam }) e = cam.Expression;
-        var text = "await " + e.ToString();
+        var text = "await " + System.Text.RegularExpressions.Regex.Replace(e.ToString(), @"\s+", " ");
         if (text.Length > 70) text = text[..67] + "...";
         p.AtStart = false;
-        if (e is InvocationExpressionSyntax inv && Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol ms)
+        if (e is InvocationExpressionSyntax inv && MethodOf(inv) is IMethodSymbol ms)
         {
             if (ms.ContainingType?.Name == "Task" && (ms.Name == "Yield" || ms.Name == "Delay"))
             {
                 if (targetVar is not null) throw new TranslationException($"Task.{ms.Name} has no result", aw);
-                EndAt(ctx, p, aw, "await", p.Frames, text, done);
+                // A Task.Delay with a token can be cancelled while it waits, which throws TaskCanceledException (measured on .NET 10).
+                bool delayToken = ms.Name == "Delay" && inv.ArgumentList.Arguments.Any(a => Sem.GetTypeInfo(a.Expression).Type?.Name == "CancellationToken");
+                EndAt(ctx, p, aw, "await", p.Frames, text, done, throwTypes: delayToken ? new() { ExceptionType("System.Threading.Tasks.TaskCanceledException") } : null);
                 return;
             }
             if (ms.ContainingType?.Name == "Task" && ms.Name == "WhenAll")
@@ -1339,6 +1485,9 @@ public sealed partial class Translator
                 foreach (var a in inv.ArgumentList.Arguments)
                 {
                     var at = Sem.GetTypeInfo(a.Expression).Type;
+                    // A real class: an argument whose type cstla cannot see takes the type of the overload's parameter.
+                    if (_real && (at is null || at.TypeKind == Microsoft.CodeAnalysis.TypeKind.Error) && inv.ArgumentList.Arguments.IndexOf(a) is var ai && ai < ms.Parameters.Length)
+                        at = ms.Parameters[ai].Type;
                     if (at?.Name == "CancellationToken") cancel = true;
                     else if (at?.SpecialType == SpecialType.System_Int32 || at?.Name == "TimeSpan") timeout = true;
                     else throw new TranslationException("WaitAsync takes a timeout, a CancellationToken or both", a);
@@ -1349,6 +1498,13 @@ public sealed partial class Translator
                 {
                     // A token that is already cancelled fails the wait at once, slot or no slot, with TaskCanceledException.
                     var early = p.Clone();
+                    if (_real)
+                    {
+                        // Shown in a trace as a made-up value, so a run that needs the cancel says so.
+                        var flag = FreshFor(ctx, p, aw, "cancelled", Sem.Compilation.GetSpecialType(SpecialType.System_Boolean), $"the token of `{text}` (line {Line(aw)}) was already cancelled", listed: false);
+                        AddCond(early, flag);
+                        AddCond(p, $"~{flag}");
+                    }
                     Throw(early, ExceptionType("System.Threading.Tasks.TaskCanceledException"), aw, $"TaskCanceledException from `{text}` (its token was already cancelled) at {_spec.SourceFile}:{Line(aw)} was not caught");
                     outs.Add(early);
                 }
@@ -1421,7 +1577,7 @@ public sealed partial class Translator
                 return;
             }
         }
-        if (e is IdentifierNameSyntax && Sem.GetSymbolInfo(e).Symbol is ILocalSymbol tl && IsTaskType(tl.Type))
+        if (e is IdentifierNameSyntax && Sem.GetSymbolInfo(e).Symbol is ILocalSymbol tl && IsTaskType(tl.Type) && !ctx.OutsideLocals.Contains(tl))
         {
             AwaitTaskLocal(ctx, p, aw, LocalName(ctx, p, tl, e), targetVar, text, outs, done);
             return;
@@ -1431,11 +1587,12 @@ public sealed partial class Translator
             EndAt(ctx, p, aw, "await", p.Frames, text, done);
             return;
         }
+        if (_real && OutsideAwait(ctx, p, aw, e, text, targetVar, done)) return;
         throw new TranslationException("only awaits on [Stub] methods, model methods, Task.WhenAll, Task.Yield, Task.Delay, SemaphoreSlim.WaitAsync and channel ReadAsync/WriteAsync are supported", aw);
     }
 
     IMethodSymbol? InlineTarget(InvocationExpressionSyntax inv) =>
-        Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol ms && SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type) && !HasAttr(ms, "StubAttribute") ? ms : null;
+        MethodOf(inv) is IMethodSymbol ms && SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type) && !HasAttr(ms, "StubAttribute") ? ms : null;
 
     static ExpressionSyntax? SingleExpressionOf(IMethodSymbol ms) =>
         ms.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax d ? SingleExpression(d) : null;
@@ -1454,11 +1611,18 @@ public sealed partial class Translator
 
     void Inline(MethodCtx ctx, Path p, InvocationExpressionSyntax inv, IMethodSymbol callee, string? resultVar, bool awaited, int branch = 0)
     {
-        if (SymbolEqualityComparer.Default.Equals(callee, ctx.Sym))
-            throw new TranslationException($"{callee.Name} calls itself; recursive calls are not supported", inv);
+        int depth = SymbolEqualityComparer.Default.Equals(callee, ctx.Sym) ? 1 : 0;
         for (var sc = p.CurScope; sc.Length > 0; sc = ctx.Scopes[sc].Parent ?? "")
-            if (SymbolEqualityComparer.Default.Equals(ctx.Scopes[sc].Callee, callee))
-                throw new TranslationException($"{callee.Name} ends up calling itself; recursive calls are not supported", inv);
+            if (SymbolEqualityComparer.Default.Equals(ctx.Scopes[sc].Callee, callee)) depth++;
+        if (depth > 0 && !_real)
+            throw new TranslationException(SymbolEqualityComparer.Default.Equals(callee, ctx.Sym) ? $"{callee.Name} calls itself; recursive calls are not supported" : $"{callee.Name} ends up calling itself; recursive calls are not supported", inv);
+        if (depth >= MaxRecursion)
+        {
+            // A real class: recursion is followed a few levels; a deeper call returns at once with no effect.
+            Note("bounds", $"recursive calls to {callee.Name} are followed {MaxRecursion} levels deep; a deeper call is taken to return at once");
+            if (resultVar is not null) p.Env[resultVar] = TypeOf(callee.ReturnType is INamedTypeSymbol { IsGenericType: true } rt && IsTaskType(rt) ? rt.TypeArguments[0] : callee.ReturnType, inv).Default;
+            return;
+        }
         var decl = callee.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as MethodDeclarationSyntax
             ?? throw new TranslationException($"cannot find the body of {callee.Name}", inv);
         IReadOnlyList<Item> body;
@@ -1472,6 +1636,7 @@ public sealed partial class Translator
         for (int i = 0; i < callee.Parameters.Length; i++)
         {
             if (callee.Parameters[i].Type.Name == "CancellationToken") values.Add("");
+            else if (i < args.Count && Irrelevant(callee.Parameters[i]) && !HasEffects(args[i].Expression)) values.Add("");
             else if (i < args.Count) values.Add(Expr(p, args[i].Expression, ctx));
             else if (callee.Parameters[i].HasExplicitDefaultValue) values.Add(ConstantValue(callee.Parameters[i].ExplicitDefaultValue));
             else throw new TranslationException($"pass every argument to {callee.Name}", inv);
@@ -1634,7 +1799,7 @@ public sealed partial class Translator
 
     bool CallStatement(MethodCtx ctx, Path p, InvocationExpressionSyntax inv, List<Ending> done)
     {
-        var ms = Sem.GetSymbolInfo(inv).Symbol as IMethodSymbol
+        var ms = MethodOf(inv) as IMethodSymbol
             ?? throw new TranslationException("cannot resolve this call", inv);
         var ct = ms.ContainingType?.ToDisplayString() ?? "";
         var args = inv.ArgumentList.Arguments;
@@ -1728,6 +1893,7 @@ public sealed partial class Translator
 
     string Expr(Path p, ExpressionSyntax e, MethodCtx ctx)
     {
+        if (_real && ctx != MethodCtx.Constant && OutsideValue(ctx, e)) return Fresh(ctx, p, e);
         // Names go through Name(): Roslyn gives enum members an int value, but in TLA+ they are strings.
         var cv = Sem.GetConstantValue(e);
         if (cv.HasValue && e is not (IdentifierNameSyntax or MemberAccessExpressionSyntax))
@@ -1747,7 +1913,7 @@ public sealed partial class Translator
                 if (lit.IsKind(SyntaxKind.StringLiteralExpression)) return Tla.Str(lit.Token.ValueText);
                 if (lit.IsKind(SyntaxKind.NullLiteralExpression))
                 {
-                    if (Sem.GetTypeInfo(lit).ConvertedType?.SpecialType == SpecialType.System_String) return TlaType.Null;
+                    if (Sem.GetTypeInfo(lit).ConvertedType?.SpecialType == SpecialType.System_String || _real) return TlaType.Null;
                     throw new TranslationException("null is supported only for strings", lit);
                 }
                 break;
@@ -1765,6 +1931,10 @@ public sealed partial class Translator
                 if (pu.IsKind(SyntaxKind.UnaryPlusExpression)) return o;
                 break;
             }
+            case IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } } } isNull:
+                return $"{Tla.Paren(Expr(p, isNull.Expression, ctx))} = {TlaType.Null}";
+            case IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } } } } notNull:
+                return $"{Tla.Paren(Expr(p, notNull.Expression, ctx))} # {TlaType.Null}";
             case BinaryExpressionSyntax be:
             {
                 string? op = be.Kind() switch
@@ -1870,7 +2040,7 @@ public sealed partial class Translator
 
     string Call(Path p, InvocationExpressionSyntax inv, MethodCtx ctx)
     {
-        var ms = Sem.GetSymbolInfo(inv).Symbol as IMethodSymbol ?? throw new TranslationException("cannot resolve this call", inv);
+        var ms = MethodOf(inv) as IMethodSymbol ?? throw new TranslationException("cannot resolve this call", inv);
         var ct = ms.ContainingType?.ToDisplayString() ?? "";
         var args = inv.ArgumentList.Arguments;
         if (ct == "System.Threading.Interlocked")
@@ -1937,6 +2107,7 @@ public sealed partial class Translator
             ExtraGuards = seg.ExtraGuards,
         };
         a.Params.AddRange(seg.Params);
+        foreach (var (k, v) in seg.Invented) a.Invented[k] = v;
         bool branch = seg.PcVar != "pc";
         var seen = new HashSet<string>();
         foreach (var end in seg.Endings)
@@ -1970,6 +2141,7 @@ public sealed partial class Translator
         // A path that changes nothing is a stutter step, which [Next]_vars allows anyway; leave it out for readability.
         var moving = a.Disjuncts.Where(d => d.Updates.Count > 0).ToList();
         if (moving.Count > 0 && moving.Count < a.Disjuncts.Count) { a.Disjuncts.Clear(); a.Disjuncts.AddRange(moving); }
+        if (_real) PruneReal(a);
         return a;
     }
 }

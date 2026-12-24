@@ -56,12 +56,13 @@ public static class TlaWriter
         sb.AppendLine();
 
         sb.AppendLine("Init ==");
-        foreach (var v in s.Vars) sb.AppendLine($"    /\\ {v.Name} = {v.Init}");
+        // An Init that starts with \in picks any of a set of starting values (made-up values for a real class).
+        foreach (var v in s.Vars) sb.AppendLine(v.Init.StartsWith("\\in ") ? $"    /\\ {v.Name} {v.Init}" : $"    /\\ {v.Name} = {v.Init}");
         sb.AppendLine();
 
         foreach (var a in s.Actions)
         {
-            sb.AppendLine($"\\* {a.Description}  ({s.SourceFile}:{a.Line})");
+            sb.AppendLine($"\\* {a.Description.ReplaceLineEndings(" ")}  ({s.SourceFile}:{a.Line})");
             var ps = a.Params.Count > 0 ? "(" + string.Join(", ", a.Params.Select(p => p.Name)) + ")" : "";
             sb.AppendLine($"{a.Name}{ps} ==");
             var lines = new List<string>();
@@ -116,10 +117,13 @@ public static class TlaWriter
 
         // Fairness: an in-flight call keeps going (awaited work completes); [Fair] methods keep getting called.
         var fair = new List<string>();
-        foreach (var a in callerActions.Where(a => a.Kind != ActionKind.Start || a.Fair))
-            fair.Add($"\\A c \\in Callers : WF_vars({Call(a)})");
-        foreach (var a in globalActions.Where(a => a.Fair))
-            fair.Add($"WF_vars({Call(a)})");
+        // Actions split from one step are fair as one: WF of their disjunction.
+        static IEnumerable<string> Grouped(IEnumerable<TlaAction> acts) =>
+            acts.GroupBy(a => a.FairGroup ?? a.Name).Select(g => g.Count() == 1 ? Call(g.First()) : "(" + string.Join(" \\/ ", g.Select(a => "(" + Call(a) + ")")) + ")");
+        foreach (var x in Grouped(callerActions.Where(a => a.Kind != ActionKind.Start || a.Fair)))
+            fair.Add($"\\A c \\in Callers : WF_vars({x})");
+        foreach (var x in Grouped(globalActions.Where(a => a.Fair)))
+            fair.Add($"WF_vars({x})");
         sb.AppendLine("Fairness ==");
         if (fair.Count == 0) sb.AppendLine("    TRUE");
         else foreach (var f in fair) sb.AppendLine("    /\\ " + f);
@@ -191,9 +195,10 @@ public static class TlaWriter
         public List<LabelInfo> Labels { get; set; } = new();
         public List<MapProp> Checks { get; set; } = new();
         public List<string> Growing { get; set; } = new();
+        public List<string>? NotCovered { get; set; }
     }
     public sealed record MapVar(string Name, string CsName, string Kind, bool PerCaller, string? Method, string Type, string? EnumName, string? KeyEnum = null);
-    public sealed record MapAction(string Name, string Method, string Kind, bool PerCaller, int Line, string Description, List<string> Params, string PcVar = "pc");
+    public sealed record MapAction(string Name, string Method, string Kind, bool PerCaller, int Line, string Description, List<string> Params, string PcVar = "pc", Dictionary<string, string>? Invented = null);
     public sealed record MapProp(string Name, string CsName, string Kind, int Line);
 
     static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -204,7 +209,8 @@ public static class TlaWriter
         {
             Module = s.ModuleName, Source = s.SourceFile, Callers = s.Callers, SharedAccess = s.SharedAccess,
             Vars = s.Vars.Select(v => new MapVar(v.Name, v.CsName, v.Kind.ToString(), v.PerCaller, v.Method, v.Type.Kind.ToString(), v.Type.EnumName ?? v.Type.Elem?.EnumName, v.Type.Key?.EnumName)).ToList(),
-            Actions = s.Actions.Select(a => new MapAction(a.Name, a.Method, a.Kind.ToString(), a.PerCaller, a.Line, a.Description, a.Params.Select(p => p.Name).ToList(), a.PcVar)).ToList(),
+            Actions = s.Actions.Select(a => new MapAction(a.Name, a.Method, a.Kind.ToString(), a.PerCaller, a.Line, a.Description, a.Params.Select(p => p.Name).ToList(), a.PcVar, a.Invented.Count > 0 ? a.Invented : null)).ToList(),
+            NotCovered = s.NotCovered.Count > 0 ? s.NotCovered : null,
             Labels = s.Labels,
             Checks = s.Invariants.Select(i => new MapProp(i.Name, i.CsName, "invariant", i.Line))
                 .Concat(s.Properties.Select(p => new MapProp(p.Name, p.CsName, "property", p.Line))).ToList(),

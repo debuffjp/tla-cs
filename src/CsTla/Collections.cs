@@ -378,7 +378,14 @@ public sealed partial class Translator
             var bad = p.Clone();
             bad.AtStart = false;
             AddCond(bad, ch.Fails);
-            if (ch.Exception is null)
+            if (ch.Exception is null && _real)
+            {
+                // A real class: the size limit is cstla's bound, not a bug, so that call is simply not followed further.
+                Note("bounds", "collections hold at most 3 items ([MaxCount] on a field changes it); a call that would add more is not followed past that point");
+                bad.Frames = ImmutableStack<Frame>.Empty;
+                done.Add(new Ending(bad, "idle"));
+            }
+            else if (ch.Exception is null)
             {
                 Fail(bad, node, Tla.Str(ch.Message));
                 bad.Frames = ImmutableStack<Frame>.Empty;
@@ -557,6 +564,7 @@ public sealed partial class Translator
         {
             var k = CollOf(src);
             bool array = Sem.GetTypeInfo(src).Type is IArrayTypeSymbol;
+            if (k is null && !array && _real) { OutsideForEach(ctx, p, node, source, outs); return; }
             if (k is null && !array) throw new TranslationException("foreach is supported over a List, Queue, HashSet, Dictionary (or its Keys or Values) and arrays held in fields or locals", source);
             mode = array || k is Coll.List or Coll.Queue ? "seq" : k is Coll.Set ? "set" : "pairs";
             if (array) copy = true;
@@ -600,6 +608,7 @@ public sealed partial class Translator
 
     void MoveNext(MethodCtx ctx, Path p, ForEachItem it, List<Path> outs, List<Ending> done)
     {
+        if (it.Mode == "outside") { MoveNextOutside(ctx, p, it, outs, done); return; }
         p.Loops.TryGetValue(it.Node, out var count);
         p.Loops[it.Node] = ++count;
         p.Touched = false;
@@ -678,7 +687,7 @@ public sealed partial class Translator
 
     static string Short(SyntaxNode n)
     {
-        var s = n.ToString().Split('\n')[0].Trim();
+        var s = n.ToString().Split('\n')[0].Trim().Replace(".ConfigureAwait(false)", "").Replace("this.", "");
         return s.Length > 48 ? s[..45] + "..." : s;
     }
 }

@@ -46,7 +46,7 @@ public sealed partial class Translator
         e is InvocationExpressionSyntax inv && (InlineTarget(inv) is { IsAsync: true } || IsDelay(inv));
 
     bool IsDelay(InvocationExpressionSyntax inv) =>
-        Sem.GetSymbolInfo(inv).Symbol is IMethodSymbol { Name: "Delay", ContainingType.Name: "Task" };
+        MethodOf(inv) is IMethodSymbol { Name: "Delay", ContainingType.Name: "Task" };
 
     void WhenAny(MethodCtx ctx, Path p, AwaitExpressionSyntax aw, InvocationExpressionSyntax inv, string text, string? targetVar, List<Path> outs, List<Ending> done)
     {
