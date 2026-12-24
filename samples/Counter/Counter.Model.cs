@@ -1,5 +1,5 @@
 using System.Threading;
-using CsTla;
+using TlaCs;
 
 // Thread-pool code: two threads each count once. count++ is a read and a write,
 // so another thread can run in between and an increment is lost.

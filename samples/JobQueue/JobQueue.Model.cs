@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Each worker sees a job, waits for a lease, then dequeues. Two workers see the same
 // single job, and the second Dequeue finds the queue empty.

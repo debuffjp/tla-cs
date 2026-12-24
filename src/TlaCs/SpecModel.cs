@@ -1,6 +1,6 @@
 using Microsoft.CodeAnalysis;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 public enum TypeKind { Int, Bool, Enum, Array, Str, Seq, List, Queue, Set, Dict, Label }
 

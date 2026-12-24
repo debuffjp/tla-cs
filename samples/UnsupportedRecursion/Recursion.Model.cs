@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 [TlaModel]
 public class Recursion

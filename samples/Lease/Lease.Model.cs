@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // A worker claims the job by writing its name once it has seen that nobody has.
 // Both workers look before either writes, so both think the job is theirs.

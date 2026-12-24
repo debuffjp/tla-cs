@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Messages create their agent on first use. Two messages for the same new agent both
 // miss the dictionary, both create it, and the second Add throws ArgumentException.

@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Players join a bounded queue; matchers take two players each and notify them.
 // A matcher notifies the first player before it takes the second.

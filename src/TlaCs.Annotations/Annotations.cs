@@ -1,8 +1,8 @@
-// Attributes and helpers that cstla model files use. This file has no dependencies,
+// Attributes and helpers that tla-cs model files use. This file has no dependencies,
 // so a model file compiles on its own and the tool can embed it when it translates.
 using System;
 
-namespace CsTla
+namespace TlaCs
 {
     /// <summary>How finely calls interleave.</summary>
     public enum Interleave

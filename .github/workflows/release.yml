@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes CsTla.Tool and CsTla.Annotations to nuget.org with trusted publishing:
+# Publishes TlaCs.Tool and TlaCs.Annotations to nuget.org with trusted publishing:
 # NuGet/login trades GitHub's OIDC token for a one-hour key, so no API key is stored.
 # Runs only when started by hand or when a version tag such as v0.3.0 is pushed.
 on:

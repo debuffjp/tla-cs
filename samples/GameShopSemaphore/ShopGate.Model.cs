@@ -1,6 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The other fix for the game shop: one purchase at a time, with a SemaphoreSlim.
 [TlaModel(Callers = 2)]

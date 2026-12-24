@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: after a timeout, wait for the charge to settle and refund it if it went through.
 [TlaModel(Callers = 1)]

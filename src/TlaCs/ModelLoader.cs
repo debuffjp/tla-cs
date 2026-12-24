@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>Compiles the model files with Roslyn so the translator has a semantic model.</summary>
 public static class ModelLoader
@@ -49,7 +49,7 @@ public static class ModelLoader
             .Split(Path.PathSeparator)
             .Select(p => MetadataReference.CreateFromFile(p));
         // Missing package references give compile errors; they are expected, and those types count as outside the class.
-        var comp = CSharpCompilation.Create("CsTlaReal", trees, refs,
+        var comp = CSharpCompilation.Create("TlaCsReal", trees, refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         var short_ = className.Contains('.') ? className[(className.LastIndexOf('.') + 1)..] : className;
         var found = trees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.Identifier.Text == short_).Select(c => (c, t)))
@@ -84,7 +84,7 @@ public static class ModelLoader
         var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
             .Select(p => MetadataReference.CreateFromFile(p));
-        var comp = CSharpCompilation.Create("CsTlaModel", trees, refs,
+        var comp = CSharpCompilation.Create("TlaCsModel", trees, refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Disable));
 
         var errors = comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();

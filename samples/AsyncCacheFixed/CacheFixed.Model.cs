@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The same cache, fixed: mark the load as pending before the await,
 // and keep the result only if nothing invalidated it meanwhile.

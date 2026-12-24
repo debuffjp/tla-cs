@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <PackageId>TlaCs.Annotations</PackageId>
+    <Description>Attributes for tla-cs model files: [TlaModel], [Invariant], [Stub], [Throws], [Values], [Range], [MaxCount], [Fair], [Eventually], [LeadsTo]. Reference it for editor support; the tla-cs tool has its own copy.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

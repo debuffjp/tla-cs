@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Matchmaking: players join after loading their profile; the matcher starts a
 // match when two are waiting. [Fair] says the matcher keeps running.

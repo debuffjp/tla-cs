@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 public enum Seat { Free, Sold }
 

@@ -1,9 +1,9 @@
 ---
-name: cstla-model-check
-description: Use when asked to check async or concurrent C# for races, double-spends, lost updates, stale caches or liveness, with the cstla tool (dotnet tla).
+name: tla-cs-model-check
+description: Use when asked to check async or concurrent C# for races, double-spends, lost updates, stale caches or liveness, with the tla-cs tool (dotnet tla).
 ---
 
-# Checking C# concurrency with cstla
+# Checking C# concurrency with tla-cs
 
 0. Try the class as it is first: `dotnet tla check <File.cs|.csproj> --class Name` (add `--threads` for
    server or thread-pool code). Read the report: it lists made-up values, bounds and skipped methods. If a

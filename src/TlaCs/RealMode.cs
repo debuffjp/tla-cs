@@ -3,10 +3,10 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>
-/// Checking a class from the user's own code, with no model file. What cstla can see (the class's fields,
+/// Checking a class from the user's own code, with no model file. What tla-cs can see (the class's fields,
 /// collections, semaphores and its own methods) is translated as usual. What it cannot see (services, loggers,
 /// objects from other libraries) is outside the class: an await on it pauses and gives a made-up value, a call
 /// on it that is not awaited is ignored, and a value read from it is made up from a small set. Every such choice
@@ -94,7 +94,7 @@ public sealed partial class Translator
             case BinaryExpressionSyntax be when be.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression or SyntaxKind.LessThanExpression
                 or SyntaxKind.LessThanOrEqualExpression or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression:
             {
-                // A comparison cstla makes up as a whole: against a member of a type it cannot see, or an ordering of
+                // A comparison tla-cs makes up as a whole: against a member of a type it cannot see, or an ordering of
                 // values it cannot see.
                 var other = be.Left == x ? be.Right : be.Left;
                 bool ordering = !be.IsKind(SyntaxKind.EqualsExpression) && !be.IsKind(SyntaxKind.NotEqualsExpression);
@@ -110,7 +110,7 @@ public sealed partial class Translator
         }
     }
 
-    /// <summary>A call whose result cstla makes up as a whole, so its arguments and receiver change nothing.</summary>
+    /// <summary>A call whose result tla-cs makes up as a whole, so its arguments and receiver change nothing.</summary>
     bool OutsideCall(InvocationExpressionSyntax inv)
     {
         if (InlineTarget(inv) is not null) return false;
@@ -130,7 +130,7 @@ public sealed partial class Translator
     static ITypeSymbol? TypeOfSymbolRaw(ISymbol s) => s switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
 
     /// <summary>
-    /// Code of the class that cstla never runs: lambdas passed to calls (other than a collection's own) and local
+    /// Code of the class that tla-cs never runs: lambdas passed to calls (other than a collection's own) and local
     /// functions, when they use the class's fields or methods. The report lists them, so a pass is not read as covering them.
     /// </summary>
     void NoteUnchecked()
@@ -171,7 +171,7 @@ public sealed partial class Translator
         return true;
     }
 
-    /// <summary>A type cstla cannot follow: its values are one of two made-up labels, such as AgentId1 and AgentId2.</summary>
+    /// <summary>A type tla-cs cannot follow: its values are one of two made-up labels, such as AgentId1 and AgentId2.</summary>
     TlaType LabelType(ITypeSymbol t)
     {
         if (t is INamedTypeSymbol { Name: "Nullable", TypeArguments.Length: 1 } n) t = n.TypeArguments[0];
@@ -203,7 +203,7 @@ public sealed partial class Translator
         if (t is null) return "{" + string.Join(", ", LabelType(Sem.Compilation.ObjectType).Members!.Select(Tla.Str)) + "}";
         var tt = TypeOf(t, where);
         if (tt.Kind is TypeKind.Enum or TypeKind.Label) return "{" + string.Join(", ", tt.Members!.Select(Tla.Str)) + "}";
-        throw new TranslationException($"cstla cannot make up values of type {t.ToDisplayString()}{(what is null ? "" : " for " + what)}", where);
+        throw new TranslationException($"tla-cs cannot make up values of type {t.ToDisplayString()}{(what is null ? "" : " for " + what)}", where);
     }
 
     /// <summary>A made-up value for an expression outside the class, as a parameter of the step it is read in.</summary>
@@ -222,7 +222,7 @@ public sealed partial class Translator
     }
 
     /// <summary>
-    /// x.Prop where x is a value of a type cstla cannot see: the same object gives the same value every time, so the
+    /// x.Prop where x is a value of a type tla-cs cannot see: the same object gives the same value every time, so the
     /// value is looked up in a table made up once at the start, one entry per made-up object.
     /// </summary>
     string? MemberOfLabel(MethodCtx ctx, Path p, ExpressionSyntax e)
@@ -254,7 +254,7 @@ public sealed partial class Translator
     }
 
     /// <summary>
-    /// A type Roslyn could not work out (it lives in a project cstla did not read) is taken from where the value goes:
+    /// A type Roslyn could not work out (it lives in a project tla-cs did not read) is taken from where the value goes:
     /// the parameter it is passed to, such as the key of a dictionary lookup, so made-up values can match the class's own.
     /// </summary>
     ITypeSymbol? Known(ExpressionSyntax e, ITypeSymbol? type)
@@ -318,7 +318,7 @@ public sealed partial class Translator
         return Sem.GetSymbolInfo(e).Symbol is IFieldSymbol f && _fieldVars.TryGetValue(f, out var v) && v.Kind is VarKind.Semaphore or VarKind.Channel or VarKind.Field;
     }
 
-    /// <summary>True for an expression whose value comes from outside the class: a member of an object cstla cannot see, a call on one, a new object of another library's type.</summary>
+    /// <summary>True for an expression whose value comes from outside the class: a member of an object tla-cs cannot see, a call on one, a new object of another library's type.</summary>
     bool Outside(MethodCtx ctx, ExpressionSyntax e)
     {
         if (Sem.GetConstantValue(e).HasValue) return false;
@@ -371,7 +371,7 @@ public sealed partial class Translator
                     if (ms is not null && SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type)) return false;
                     return true;
                 }
-                // A delegate held in a field, parameter or local, or a method cstla cannot resolve.
+                // A delegate held in a field, parameter or local, or a method tla-cs cannot resolve.
                 return ms is null || ms.MethodKind == MethodKind.DelegateInvoke || !SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type);
             }
             case ElementAccessExpressionSyntax ea:
@@ -408,7 +408,7 @@ public sealed partial class Translator
         });
 
     /// <summary>
-    /// A value cstla makes up: an expression from outside the class, or a comparison or sum that reads one
+    /// A value tla-cs makes up: an expression from outside the class, or a comparison or sum that reads one
     /// (comparing two made-up values says nothing, so the whole comparison is made up instead).
     /// </summary>
     bool OutsideValue(MethodCtx ctx, ExpressionSyntax e)
@@ -424,7 +424,7 @@ public sealed partial class Translator
         or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression or SyntaxKind.AddExpression or SyntaxKind.SubtractExpression
         or SyntaxKind.MultiplyExpression or SyntaxKind.DivideExpression;
 
-    /// <summary>A value of a type cstla cannot see (such as a double): it can be compared for equality but not ordered.</summary>
+    /// <summary>A value of a type tla-cs cannot see (such as a double): it can be compared for equality but not ordered.</summary>
     bool IsLabelValue(ExpressionSyntax e) => Sem.GetTypeInfo(e).Type is { } t && !Sem.GetConstantValue(e).HasValue && TypeOf(t, e).Kind == TypeKind.Label;
 
     /// <summary>An outside value that is not a consistent member of a made-up object, so comparing it says nothing.</summary>
@@ -451,7 +451,7 @@ public sealed partial class Translator
     /// <summary>A statement on something outside the class (logging, an event, disposing a token source): it has no effect here.</summary>
     /// <summary>
     /// A statement that only logs, raises events or builds messages: whichever way its made-up conditions go, nothing
-    /// cstla tracks changes, so it is passed over without forking on them (the calls are still listed as ignored).
+    /// tla-cs tracks changes, so it is passed over without forking on them (the calls are still listed as ignored).
     /// </summary>
     bool Inert(MethodCtx ctx, StatementSyntax st)
     {
@@ -532,7 +532,7 @@ public sealed partial class Translator
         var elem = LocalName(ctx, p, sym, fe);
         var pos = Hidden(ctx, p, node, "seen", TlaType.Int, $"how many items the foreach over `{Short(source)}` has taken");
         p.Env[pos] = "0";
-        Note("bounds", $"foreach over `{Short(source)}`, which cstla cannot see, takes 0 to {OutsideItems} made-up items");
+        Note("bounds", $"foreach over `{Short(source)}`, which tla-cs cannot see, takes 0 to {OutsideItems} made-up items");
         p.AtStart = false;
         p.Push(new ForEachItem(node, pos, pos, null, null, "outside", elem, null, fe.Statement, OutsideItems, $"foreach (... in {Short(source)})"));
         outs.Add(p);
@@ -591,7 +591,7 @@ public sealed partial class Translator
         return sub;
     }
 
-    /// <summary>Real-class fields: the ones cstla can follow become state; the rest are outside the class.</summary>
+    /// <summary>Real-class fields: the ones tla-cs can follow become state; the rest are outside the class.</summary>
     bool RealField(IFieldSymbol f, VariableDeclaratorSyntax v)
     {
         var t = f.Type;
@@ -696,7 +696,7 @@ public sealed partial class Translator
         }
         Section("Skipped, so not checked:", "skipped");
         var types = _notes.Where(n => n.Kind == "types").Select(n => n.Text).ToList();
-        if (types.Count > 0) r.Add($"  Types cstla cannot see ({string.Join(", ", types.Take(8))}{(types.Count > 8 ? ", ..." : "")}) take one of two made-up values each.");
+        if (types.Count > 0) r.Add($"  Types tla-cs cannot see ({string.Join(", ", types.Take(8))}{(types.Count > 8 ? ", ..." : "")}) take one of two made-up values each.");
         var fields = _notes.Where(n => n.Kind == "fields").Select(n => n.Text).ToList();
         if (fields.Count > 0) r.Add($"  Fields not tracked: {string.Join(", ", fields.Take(8))}{(fields.Count > 8 ? ", ..." : "")}.");
         Section("Made up for code outside the class:", "outside");

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>A value as TLC prints it: an int, bool, string, tuple, function, set or record.</summary>
 public sealed class TlaValue
@@ -177,9 +177,9 @@ public static class TlcRunner
         var candidates = new List<string?>
         {
             explicitPath,
-            Environment.GetEnvironmentVariable("CSTLA_TLC_JAR"),
+            Environment.GetEnvironmentVariable("TLA_CS_TLC_JAR"),
             Path.Combine(AppContext.BaseDirectory, "tla2tools.jar"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cstla", "tla2tools.jar"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tla-cs", "tla2tools.jar"),
         };
         // Walk up from the current directory looking for tools/tla2tools.jar (handy inside the repo).
         for (var d = new DirectoryInfo(Directory.GetCurrentDirectory()); d is not null; d = d.Parent)
@@ -194,7 +194,7 @@ public static class TlcRunner
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(tlaPath))!;
         var module = Path.GetFileNameWithoutExtension(tlaPath);
-        var meta = Path.Combine(Path.GetTempPath(), "cstla-" + Guid.NewGuid().ToString("N"));
+        var meta = Path.Combine(Path.GetTempPath(), "tla-cs-" + Guid.NewGuid().ToString("N"));
         var psi = new ProcessStartInfo(java)
         {
             WorkingDirectory = dir,
@@ -322,7 +322,7 @@ public static class TlcRunner
             var why = Regex.Match(text, @"The exception was a [^\n]*\n:?\s*(.*?)\n\s*(line \d+, col \d+[^\n]*)", RegexOptions.Singleline);
             r.Violations.Clear();
             r.Verdict = Verdict.CheckerError;
-            r.Error = why.Success ? $"TLC could not evaluate the generated spec ({Regex.Replace(why.Groups[1].Value, @"\s+", " ").Trim()} {why.Groups[2].Value.Trim()}); this is a cstla bug, please report it" : err;
+            r.Error = why.Success ? $"TLC could not evaluate the generated spec ({Regex.Replace(why.Groups[1].Value, @"\s+", " ").Trim()} {why.Groups[2].Value.Trim()}); this is a tla-cs bug, please report it" : err;
             return r;
         }
         if (r.Violations.Count > 0) r.Verdict = r.Violations[0].Kind;

@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: after the await, take the job only if it is still there.
 [TlaModel(Callers = 2)]

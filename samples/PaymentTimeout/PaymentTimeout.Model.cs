@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Pay with a timeout. When the bank is slow the order is cancelled, but the charge
 // keeps running after Task.WhenAny returns and still goes through.

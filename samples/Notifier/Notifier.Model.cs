@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // NotifyAllAsync awaits inside its foreach. A Subscribe that lands during the await
 // changes the list, and the next MoveNext throws InvalidOperationException.

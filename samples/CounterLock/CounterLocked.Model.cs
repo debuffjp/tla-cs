@@ -1,5 +1,5 @@
 using System.Threading;
-using CsTla;
+using TlaCs;
 
 // Fixed with a lock: other threads wait while one is inside.
 [TlaModel(Callers = 2, Interleave = Interleave.AtSharedAccess)]

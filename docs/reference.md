@@ -1,6 +1,6 @@
-# cstla reference
+# tla-cs reference
 
-The [README](../README.md) shows what cstla does and how to install it. This page lists the details.
+The [README](../README.md) shows what tla-cs does and how to install it. This page lists the details.
 
 ## Attributes
 
@@ -71,7 +71,7 @@ value is missed), while a `HashSet` or `Dictionary` throws only when an item or 
 overwriting a value is allowed, and the loop skips removed items and sees new values. A `ConcurrentDictionary`
 never throws, and a `foreach` over a copy is never checked. `ConcurrentDictionary` methods are
 single steps; `GetOrAdd` takes a value, and `AddOrUpdate` takes lambdas with one expression. A plain
-`Dictionary` written from two threads at once can corrupt itself in .NET; cstla does not model that.
+`Dictionary` written from two threads at once can corrupt itself in .NET; tla-cs does not model that.
 
 ## Task.WhenAny
 
@@ -91,7 +91,7 @@ stub lets other callers run. A `Task.WhenAll` whose branches all finish without 
 
 ## Stuck callers
 
-When a model uses locks, semaphores, channels or `Task.WhenAll`, cstla adds one more check: a caller in the middle
+When a model uses locks, semaphores, channels or `Task.WhenAll`, tla-cs adds one more check: a caller in the middle
 of a call must always be able to continue. If every such caller is waiting and nothing can run, the report says
 which callers are stuck and where. Keep in mind that `Callers` is the number of calls in flight: if all of them
 can block, the model may report a hang that more callers would avoid.
@@ -99,7 +99,7 @@ can block, the model may report a hang that more callers would avoid.
 ## Checking a class as it is (preview)
 
 `dotnet tla check <files|folder|.csproj> --class Name` reads a class from your own code and checks it with no
-model file. cstla parses the source with Roslyn only: it does not restore packages, build the project or run
+model file. tla-cs parses the source with Roslyn only: it does not restore packages, build the project or run
 anything in it. Compile errors from types in other projects are tolerated.
 
 What is checked:
@@ -112,7 +112,7 @@ What is checked:
 - Exceptions the class throws itself (`throw new ...`) are taken as intended, and so is a cancelled wait that
   reaches the caller. How the class catches a cancel is still checked.
 
-What cstla makes up, and lists in the report:
+What tla-cs makes up, and lists in the report:
 
 - Types it cannot see take one of two values each (`AgentId1`, `AgentId2`), or `null`. `bool` values from
   outside are both, `int` values 0 or 1, strings `"a"` or `"b"`. A property of an outside object (`agent.Id`)
@@ -133,7 +133,7 @@ between threads (unless `--threads`), exceptions the class throws on purpose and
 `--threads` makes callers interleave after every statement that touches a field, as `Interleave.AtSharedAccess`
 does in a model. Use it for server code that runs on the thread pool. It is slower.
 
-A method cstla cannot read is skipped and listed with the reason; if none can be read, it stops with exit
+A method tla-cs cannot read is skipped and listed with the reason; if none can be read, it stops with exit
 150. Not read yet, among others: `TaskCompletionSource`, a `Task` stored and awaited later, `GetOrAdd` with a
 value factory inside an expression, `List.Sort`, semaphores created at run time, and returning a task from a
 method without awaiting it.
@@ -149,8 +149,8 @@ dotnet tla check <File.cs|folder|.csproj> --class <Name> [--threads] [--callers 
 ```
 
 Options: `--out <dir>` (default `.tla/` next to the model), `--workers <n|auto>`, `--continue` (report every
-broken check), `--jar <path>`, `--verbose`. Without `--jar`, cstla looks for `tla2tools.jar` in
-`$CSTLA_TLC_JAR`, next to the tool, in `~/.cstla/`, then in a `tools/` folder above the current folder.
+broken check), `--jar <path>`, `--verbose`. Without `--jar`, tla-cs looks for `tla2tools.jar` in
+`$TLA_CS_TLC_JAR`, next to the tool, in `~/.tla-cs/`, then in a `tools/` folder above the current folder.
 
 Exit codes: 0 passed; 12 an invariant broke, including stuck callers, a failed `Debug.Assert` and an
 exception nothing caught; 13 a liveness property broke; 11 deadlock; 150 the model could not be translated;

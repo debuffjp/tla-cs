@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>
 /// Turns a [TlaModel] class into a <see cref="SpecModel"/>. Each public method becomes one or more actions:
@@ -93,7 +93,7 @@ public sealed partial class Translator
             try { methodResults.Add((ctx, TranslateMethod(ctx))); }
             catch (TranslationException e) { Skip(m, e.Message, e.Location); }
             catch (Exception e) when (e is InvalidOperationException or NullReferenceException or InvalidCastException or KeyNotFoundException or ArgumentException)
-            { Skip(m, "cstla could not read it (" + e.GetType().Name + ")", m.Identifier.GetLocation()); }
+            { Skip(m, "tla-cs could not read it (" + e.GetType().Name + ")", m.Identifier.GetLocation()); }
         }
         if (_real) FinishReal(methodResults.Count, actionMethods.Count);
         anyPerCaller = methodResults.Any(r => r.Ctx.PerCaller);
@@ -218,7 +218,7 @@ public sealed partial class Translator
                 if (f.IsConst) continue;
                 if (_real && RealField(f, v)) continue;
                 if (!_real) { CollectField(f, v); continue; }
-                // A real class: a field cstla cannot set up is outside the class rather than an error.
+                // A real class: a field tla-cs cannot set up is outside the class rather than an error.
                 try { CollectField(f, v); }
                 catch (TranslationException e) { OutsideField(f, e.Message); }
             }
@@ -506,7 +506,7 @@ public sealed partial class Translator
         /// <summary>The variable that holds this segment's position: pc, or a WhenAll branch's variable.</summary>
         public string PcVar { get; init; } = "pc";
         public List<string> ExtraGuards { get; init; } = new();
-        /// <summary>Parameters whose values cstla made up for code it cannot see, with the C# they stand for.</summary>
+        /// <summary>Parameters whose values tla-cs made up for code it cannot see, with the C# they stand for.</summary>
         public Dictionary<string, string> Invented { get; init; } = new();
     }
 
@@ -1177,7 +1177,7 @@ public sealed partial class Translator
         if (_real && n >= MaxRealLoop && condition is not null && OutsideValue(ctx, condition))
         {
             // A real class: a loop whose condition is made up goes round at most a few times in one step.
-            Note("bounds", $"a loop whose condition cstla makes up runs at most {MaxRealLoop} times in one step");
+            Note("bounds", $"a loop whose condition tla-cs makes up runs at most {MaxRealLoop} times in one step");
             outs.Add(p);
             return;
         }
@@ -1485,7 +1485,7 @@ public sealed partial class Translator
                 foreach (var a in inv.ArgumentList.Arguments)
                 {
                     var at = Sem.GetTypeInfo(a.Expression).Type;
-                    // A real class: an argument whose type cstla cannot see takes the type of the overload's parameter.
+                    // A real class: an argument whose type tla-cs cannot see takes the type of the overload's parameter.
                     if (_real && (at is null || at.TypeKind == Microsoft.CodeAnalysis.TypeKind.Error) && inv.ArgumentList.Arguments.IndexOf(a) is var ai && ai < ms.Parameters.Length)
                         at = ms.Parameters[ai].Type;
                     if (at?.Name == "CancellationToken") cancel = true;
@@ -1832,7 +1832,7 @@ public sealed partial class Translator
             return false;
         }
         if ((ct == "System.Diagnostics.Debug" && ms.Name.StartsWith("Write")) || ct == "System.Console") return false;
-        if (ct == "CsTla.Tla" && ms.Name == "Assume") { AddCond(p, Expr(p, args[0].Expression, ctx)); return false; }
+        if (ct == "TlaCs.Tla" && ms.Name == "Assume") { AddCond(p, Expr(p, args[0].Expression, ctx)); return false; }
         if (SymbolEqualityComparer.Default.Equals(ms.ContainingType, _type))
         {
             // Only stubs reach here (other model methods are inlined); a stub call that is not awaited changes nothing.

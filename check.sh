@@ -20,7 +20,7 @@ done
 CACHE=.check-cache
 mkdir -p "$CACHE/stamps" "$CACHE/out"
 JAR=tools/tla2tools.jar
-DLL=src/CsTla/bin/Release/net10.0/cstla.dll
+DLL=src/TlaCs/bin/Release/net10.0/tla-cs.dll
 
 hash_files() { # hash the contents and names of the given files/dirs
   find "$@" -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.tla' -o -name '*.cfg' -o -name '*.json' -o -name '*.txt' -o -name 'args' -o -name 'class' \) \
@@ -39,8 +39,8 @@ else
   echo "build: src changed, building"
   # A full build every time: incremental builds can miss edits on a synced folder, and a failed
   # build must not leave the old dll behind to be tested.
-  rm -f src/CsTla/bin/Release/net10.0/cstla.dll
-  dotnet build src/CsTla -c Release --no-incremental -nologo -v q 2>&1 | grep -E 'error|warning' | sort -u || true
+  rm -f src/TlaCs/bin/Release/net10.0/tla-cs.dll
+  dotnet build src/TlaCs -c Release --no-incremental -nologo -v q 2>&1 | grep -E 'error|warning' | sort -u || true
   [[ -f $DLL ]] || { echo "build failed"; exit 1; }
   stamp_set build "$SRC_HASH"; ran=$((ran+1))
 fi

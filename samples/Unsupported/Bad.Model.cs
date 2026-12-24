@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Translation errors point at the line and say what to do.
 [TlaModel]

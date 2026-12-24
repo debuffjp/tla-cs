@@ -1,6 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // A refresh waits up to 100 ms for the gate, then goes ahead either way and releases
 // the gate in finally. A refresh that timed out releases a slot it never took.

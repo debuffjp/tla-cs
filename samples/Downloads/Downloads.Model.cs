@@ -1,6 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // A download waits for a free slot and skips itself if it is cancelled first. It catches
 // TaskCanceledException, but a cancel that lands while the wait is pending throws

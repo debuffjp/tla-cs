@@ -1,5 +1,5 @@
 using System.Reflection;
-using CsTla.Tool;
+using TlaCs.Tool;
 
 return Cli.Run(args);
 
@@ -25,7 +25,7 @@ static class Cli
     public static int Run(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help") { Help(); return args.Length == 0 ? Usage : Pass; }
-        if (args[0] is "--version" or "version") { Console.WriteLine("cstla " + Version()); return Pass; }
+        if (args[0] is "--version" or "version") { Console.WriteLine("tla-cs " + Version()); return Pass; }
         var o = new Options { Command = args[0] };
         for (int i = 1; i < args.Length; i++)
         {
@@ -67,7 +67,7 @@ static class Cli
     static void Help()
     {
         Console.WriteLine($"""
-            cstla {Version()}: model-check async C# with TLA+
+            tla-cs {Version()}: model-check async C# with TLA+
 
             usage:
               dotnet tla check <Model.cs> [more .cs files]   translate, run TLC and print any failure as C# calls
@@ -86,7 +86,7 @@ static class Cli
               --out <dir>       where to write the TLA+ files (default: .tla next to the model)
               --workers <n>     TLC worker threads, or auto (default 1)
               --continue        keep checking after the first failure and report each one
-              --jar <path>      tla2tools.jar to use (default: $CSTLA_TLC_JAR, next to the tool, ~/.cstla, or tools/ above the current folder)
+              --jar <path>      tla2tools.jar to use (default: $TLA_CS_TLC_JAR, next to the tool, ~/.tla-cs, or tools/ above the current folder)
               --verbose         print TLC's own output too
 
             exit codes: 0 passed, 11 deadlock, 12 invariant broken, 13 property broken,
@@ -148,7 +148,7 @@ static class Cli
         var jar = TlcRunner.FindJar(o.Jar);
         if (jar is null)
         {
-            Console.Error.WriteLine("tla2tools.jar was not found. Download it from the TLA+ project's releases (github.com/tlaplus/tlaplus/releases) and put it in ~/.cstla/, or pass --jar or set CSTLA_TLC_JAR.");
+            Console.Error.WriteLine("tla2tools.jar was not found. Download it from the TLA+ project's releases (github.com/tlaplus/tlaplus/releases) and put it in ~/.tla-cs/, or pass --jar or set TLA_CS_TLC_JAR.");
             return NoChecker;
         }
         jar = Path.GetFullPath(jar);

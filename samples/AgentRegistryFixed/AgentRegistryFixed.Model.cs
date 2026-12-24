@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: TryAdd keeps the agent that got there first instead of throwing.
 [TlaModel(Callers = 2)]

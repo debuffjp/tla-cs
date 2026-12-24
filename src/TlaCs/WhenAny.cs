@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>
 /// await Task.WhenAny(...): the caller resumes once any task has finished, and the others keep running, even after

@@ -1,10 +1,10 @@
-# cstla
+# tla-cs
 
-cstla finds race conditions in async C#. You describe your shared state in a small C# class. cstla tries
+tla-cs finds race conditions in async C#. You describe your shared state in a small C# class. tla-cs tries
 every way that concurrent calls can interleave at their `await`s, and if one of them breaks a rule you
 wrote, it prints it as a list of C# calls.
 
-You don't need to know TLA+. cstla uses the TLA+ model checker (TLC) to do the search and keeps the
+You don't need to know TLA+. tla-cs uses the TLA+ model checker (TLC) to do the search and keeps the
 generated spec next to your file in case you want to read it.
 
 Status: early (0.4). It handles a deliberately small part of C#, listed below.
@@ -13,7 +13,7 @@ Status: early (0.4). It handles a deliberately small part of C#, listed below.
 
 ```csharp
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 [TlaModel(Callers = 2)]                        // two purchases can be in flight at once
 public class Shop
@@ -60,7 +60,7 @@ Invariant NeverNegative is broken (Shop.Model.cs:21) after 4 steps:
 
 Each numbered step runs without interruption; other calls can only run between steps. Here both purchases
 pass the gold check before either takes the gold. No threads are involved: an `await` is enough. Checking
-`gold` again after the await, in the same step that takes it, fixes it, and cstla then reports
+`gold` again after the await, in the same step that takes it, fixes it, and tla-cs then reports
 `All checks passed` (`samples/GameShopFixed`).
 
 ## Try it
@@ -68,21 +68,21 @@ pass the gold check before either takes the gold. No threads are involved: an `a
 You need the .NET 10 SDK and Java 11 or newer. Install the tool and the TLA+ checker it runs:
 
 ```
-dotnet tool install -g CsTla.Tool
-mkdir -p ~/.cstla
-curl -L -o ~/.cstla/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+dotnet tool install -g TlaCs.Tool
+mkdir -p ~/.tla-cs
+curl -L -o ~/.tla-cs/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
 ```
 
 Save the shop above as `Shop.Model.cs` and run `dotnet tla check Shop.Model.cs`. If `dotnet tla` is not
 found, add `~/.dotnet/tools` to your `PATH`. A model compiles on its own; for attributes in your editor, add
-the `CsTla.Annotations` package to a project.
+the `TlaCs.Annotations` package to a project.
 
 To build from source instead:
 
 ```
-git clone https://github.com/debuffjp/cstla && cd cstla
+git clone https://github.com/debuffjp/tla-cs && cd tla-cs
 ./pack.sh                                                    # builds the packages into ./local-feed
-dotnet tool install -g CsTla.Tool --add-source ./local-feed
+dotnet tool install -g TlaCs.Tool --add-source ./local-feed
 dotnet tla check samples/GameShop/Shop.Model.cs
 ```
 
@@ -91,14 +91,14 @@ property breaks, so it can run in CI.
 
 ## Checking a class as it is (preview)
 
-New in 0.4: point cstla at a class in your own code, with no model file.
+New in 0.4: point tla-cs at a class in your own code, with no model file.
 
 ```
 dotnet tla check src/AgentCache.cs --class AgentCache
 dotnet tla check MyServer.csproj --class RateGate --threads
 ```
 
-cstla only parses the source. It does not restore packages, build your project or run anything in it. With
+tla-cs only parses the source. It does not restore packages, build your project or run anything in it. With
 no rules from you, it checks for an exception that .NET throws and nothing catches (a missing key, a
 duplicate `Add`, a collection changed during `foreach`), a `SemaphoreSlim` released past its maximum, and
 callers that can never continue. A `Debug.Assert` in the class counts as a rule too.
@@ -148,7 +148,7 @@ It also handles try/catch/finally, `Task.WhenAll` and `Task.WhenAny` of model me
 For thread-pool code, `[TlaModel(Interleave = Interleave.AtSharedAccess)]`
 makes every field read or write its own step, so `count++` can lose an update.
 
-When a construct is not supported, cstla stops with the file, line and reason rather than guessing. Not
+When a construct is not supported, tla-cs stops with the file, line and reason rather than guessing. Not
 supported yet: catch filters, recursion, unbounded channels, the results of `Task.WhenAll`, `Task.Run`, lists
 of tasks built at run time, `TaskCompletionSource`, collections of collections, joining or formatting
 strings, and floats.
@@ -156,7 +156,7 @@ strings, and floats.
 A pass means no order of calls breaks your rules within the bounds you set (the number of callers and the
 values you listed). It says nothing about code you left out of the model.
 
-[docs/reference.md](https://github.com/debuffjp/cstla/blob/main/docs/reference.md) has every attribute, the exact interleaving and fairness rules, the
+[docs/reference.md](https://github.com/debuffjp/tla-cs/blob/main/docs/reference.md) has every attribute, the exact interleaving and fairness rules, the
 full list of supported C#, the commands and exit codes.
 
 ## Samples
@@ -186,11 +186,11 @@ Each bug in `samples/` has a fixed version next to it that passes:
 
 ## How it relates to tla-ts
 
-cstla is modelled on [tla-ts](https://github.com/aidenybai/tla-ts), which model-checks TypeScript with TLA+,
+tla-cs is modelled on [tla-ts](https://github.com/aidenybai/tla-ts), which model-checks TypeScript with TLA+,
 and uses the same exit codes for a pass, a broken invariant and a broken liveness property (0, 12 and 13).
 The main difference is in async code. tla-ts runs an exported async function as one step, through all its
 awaits, so to find a race across an `await` its docs suggest splitting the function by hand into one action
-per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). cstla does that split for you.
+per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). tla-cs does that split for you.
 
 ## Development
 
@@ -198,9 +198,9 @@ per part ([Separate models](https://www.tla-ts.com/docs/separate-models)). cstla
 `src/` changes, re-translates a sample when `src/` or the sample changes (diffing against the golden `.tla`
 in `samples/<name>/expected/`), and re-runs TLC only when the emitted TLA+, the expectation or the TLC jar
 changes. `--all` ignores the stamps; `--accept <sample>` takes new golden TLA+. CI runs the same script and
-keeps its stamps between runs; [CHANGELOG.md](https://github.com/debuffjp/cstla/blob/main/CHANGELOG.md) lists what changed in each version.
+keeps its stamps between runs; [CHANGELOG.md](https://github.com/debuffjp/tla-cs/blob/main/CHANGELOG.md) lists what changed in each version.
 
 ## Licence
 
-MIT. TLC is part of the TLA+ tools by Leslie Lamport and contributors. cstla is not affiliated with the
+MIT. TLC is part of the TLA+ tools by Leslie Lamport and contributors. tla-cs is not affiliated with the
 TLA+ Foundation.

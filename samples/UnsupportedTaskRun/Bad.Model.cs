@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Task.Run starts work on the thread pool; model the work as an async method instead.
 [TlaModel]

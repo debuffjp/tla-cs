@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>
 /// List, Queue, HashSet, Dictionary and ConcurrentDictionary. A list or queue is a TLA+ sequence, a set is a set and a
@@ -380,7 +380,7 @@ public sealed partial class Translator
             AddCond(bad, ch.Fails);
             if (ch.Exception is null && _real)
             {
-                // A real class: the size limit is cstla's bound, not a bug, so that call is simply not followed further.
+                // A real class: the size limit is tla-cs's bound, not a bug, so that call is simply not followed further.
                 Note("bounds", "collections hold at most 3 items ([MaxCount] on a field changes it); a call that would add more is not followed past that point");
                 bad.Frames = ImmutableStack<Frame>.Empty;
                 done.Add(new Ending(bad, "idle"));

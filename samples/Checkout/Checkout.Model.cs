@@ -1,6 +1,6 @@
 using System;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 public class PaymentDeclinedException : Exception { }
 

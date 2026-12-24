@@ -4,8 +4,8 @@
     <Authors>Greg Hodson</Authors>
     <Copyright>Copyright (c) 2026 Greg Hodson</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/debuffjp/cstla</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/debuffjp/cstla</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/debuffjp/tla-cs</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/debuffjp/tla-cs</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>tla+;tlc;model-checking;formal-verification;async;concurrency;race-condition</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

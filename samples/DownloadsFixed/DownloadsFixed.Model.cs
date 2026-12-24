@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: catch OperationCanceledException, the base type, which covers both kinds of cancel.
 [TlaModel(Callers = 2)]

@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: read and write the coins in the same step, after the save.
 [TlaModel(Callers = 1)]

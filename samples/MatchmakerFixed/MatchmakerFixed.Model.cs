@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: take both players in one step with TryRead, and put a lone player back.
 [TlaModel(Callers = 3)]

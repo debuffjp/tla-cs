@@ -1,5 +1,5 @@
 // The fix: catch OperationCanceledException, which a cancel while waiting throws (TaskCanceledException derives from it).
-// ILimiter lives in another project; cstla makes up what it returns.
+// ILimiter lives in another project; tla-cs makes up what it returns.
 using System;
 using System.Threading;
 using System.Threading.Tasks;

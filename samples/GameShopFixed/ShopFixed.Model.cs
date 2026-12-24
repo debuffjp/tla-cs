@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: check the gold again after the await, in the same step that takes it.
 [TlaModel(Callers = 2)]

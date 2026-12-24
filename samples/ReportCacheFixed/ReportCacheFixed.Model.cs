@@ -1,6 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: give up when the wait times out, and release only a slot that was taken.
 [TlaModel(Callers = 2)]

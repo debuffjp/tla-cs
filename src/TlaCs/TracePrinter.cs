@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace CsTla.Tool;
+namespace TlaCs.Tool;
 
 /// <summary>Prints a TLC counterexample as a sequence of C# calls.</summary>
 public static class TracePrinter
@@ -149,13 +149,13 @@ public static class TracePrinter
         if (anyMadeUp || map.Vars.Any(x => x.Name.StartsWith("made_")))
         {
             sb.AppendLine();
-            sb.AppendLine("  This run uses values cstla made up for code it cannot see (marked made up). Check that they can");
+            sb.AppendLine("  This run uses values tla-cs made up for code it cannot see (marked made up). Check that they can");
             sb.AppendLine("  really happen before you treat it as a bug.");
         }
         return sb.ToString();
     }
 
-    /// <summary>For a real class: the values this step made up for code cstla cannot see.</summary>
+    /// <summary>For a real class: the values this step made up for code tla-cs cannot see.</summary>
     static List<string> MadeUp(TlaWriter.MapAction act, TraceState st)
     {
         var list = new List<string>();

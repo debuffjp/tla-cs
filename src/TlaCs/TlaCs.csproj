@@ -4,11 +4,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>cstla</AssemblyName>
-    <RootNamespace>CsTla.Tool</RootNamespace>
+    <AssemblyName>tla-cs</AssemblyName>
+    <RootNamespace>TlaCs.Tool</RootNamespace>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>dotnet-tla</ToolCommandName>
-    <PackageId>CsTla.Tool</PackageId>
+    <PackageId>TlaCs.Tool</PackageId>
     <Description>Model-check async C# with TLA+: splits async methods at each await, emits readable TLA+, runs TLC and prints failures as C# calls.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
@@ -16,6 +16,6 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="..\CsTla.Annotations\Annotations.cs" LogicalName="Annotations.cs" />
+    <EmbeddedResource Include="..\TlaCs.Annotations\Annotations.cs" LogicalName="Annotations.cs" />
   </ItemGroup>
 </Project>

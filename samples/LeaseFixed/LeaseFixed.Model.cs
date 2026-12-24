@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: claim the job before the first await, so the check and the claim happen together.
 [TlaModel(Callers = 2)]

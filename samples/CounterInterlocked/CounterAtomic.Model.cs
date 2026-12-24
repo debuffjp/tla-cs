@@ -1,5 +1,5 @@
 using System.Threading;
-using CsTla;
+using TlaCs;
 
 // Fixed with Interlocked: the read and the write happen as one step.
 [TlaModel(Callers = 2, Interleave = Interleave.AtSharedAccess)]

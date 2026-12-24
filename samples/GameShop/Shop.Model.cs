@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // A game shop. Buying checks the player's gold, then awaits the inventory
 // service before taking the gold. Two purchases can both pass the check.

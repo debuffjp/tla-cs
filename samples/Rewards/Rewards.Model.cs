@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Daily rewards add two amounts of coins in parallel. Each branch reads the
 // coins, saves the profile, then writes the coins back. One caller is enough.

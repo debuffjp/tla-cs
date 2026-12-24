@@ -2,13 +2,16 @@
 
 ## 0.4.0
 
+- Renamed from cstla to tla-cs, after tla-ts. The packages are `TlaCs.Tool` and `TlaCs.Annotations`, the
+  namespace is `TlaCs`, the jar folder is `~/.tla-cs/` and the variable is `TLA_CS_TLC_JAR`. The command is
+  still `dotnet tla`.
 - Preview: `dotnet tla check <files|folder|.csproj> --class Name` checks a class from your own code as it
   is, with no model file. The source is parsed only. Code outside the class is made up within small bounds,
   and the report lists every made-up value, bound and skipped method. A failure that rests on a made-up value
   says so, and a pass says what it does not cover. `--threads` interleaves at field access for server code.
   Tried on 22 classes from open-source projects; the numbers are in the README.
 - In a model, `return await X;` now works inside an awaited helper method.
-- A fault in the generated TLA+ that TLC hits while running is reported as a cstla bug with TLC's reason,
+- A fault in the generated TLA+ that TLC hits while running is reported as a tla-cs bug with TLC's reason,
   instead of a trace that says nothing.
 - `check.sh` always does a full build, and deletes the old build first, so a stale build is never tested.
 - Four new samples: two ordinary classes with no model attributes, each with a fixed version.
@@ -26,7 +29,7 @@
 - `SemaphoreSlim.WaitAsync` with a timeout (returns false when it gives up) or a `CancellationToken`. As
   measured on .NET 10, a cancel while waiting throws `OperationCanceledException` and a token that was already
   cancelled throws `TaskCanceledException`, so `catch (TaskCanceledException)` misses the first. A `SemaphoreSlim(initial, max)` gets a check that no `Release` goes past `max`.
-- When a search passes a million states and an int field with no `[Range]` is being added to, cstla names it.
+- When a search passes a million states and an int field with no `[Range]` is being added to, tla-cs names it.
 - `foreach` follows .NET 10: removing from a `HashSet` or `Dictionary`, or overwriting a value, does not
   throw, and a `ConcurrentDictionary` never does.
 - Seven new samples, each with a fixed version.

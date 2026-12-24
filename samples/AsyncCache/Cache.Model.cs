@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // An async cache with two callers. A load is in flight across the await,
 // and Invalidate can run while it is.

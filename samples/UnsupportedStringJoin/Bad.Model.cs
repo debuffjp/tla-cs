@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // Strings are labels: compare them and use them as keys, but don't build them.
 [TlaModel]

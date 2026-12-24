@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using CsTla;
+using TlaCs;
 
 // The fix: loop over a copy, so a new subscriber waits for the next round.
 [TlaModel(Callers = 1)]
